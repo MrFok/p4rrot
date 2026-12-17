@@ -78,6 +78,16 @@ pub use workspace::{
 #[ignore = "requires the disposable server created by scripts/test-p4.mjs"]
 fn isolated_perforce_workspace() {
     let root = std::env::var("P4RROT_TEST_ROOT").unwrap();
+    let P4Open::Login { connection } = open_workspace(&root, |_, _| {}).unwrap() else {
+        panic!("expected a password challenge");
+    };
+    assert!(connection.port.starts_with("127.0.0.1:"));
+    let wrong = "Incorrect!Fixture123";
+    let error = login(&connection, wrong, "").unwrap_err().to_string();
+    assert!(error.contains("sign-in failed"));
+    assert!(!error.contains(wrong));
+    let secret = std::env::var("P4RROT_TEST_PASSWORD").unwrap();
+    assert_eq!(login(&connection, &secret, "").unwrap(), LoginStep::Ready);
     let P4Open::Ready {
         connection,
         pending,
@@ -94,6 +104,7 @@ fn isolated_perforce_workspace() {
     assert_eq!(change.files.len(), 1);
     assert_eq!(change.files[0].depot_path, "//depot/hello.txt");
     assert_eq!(change.files[0].action, "edit");
+    check_team_shelves(&connection);
     let history = submitted(&connection, "", "", 20, None).unwrap();
     assert_eq!(history.changes.len(), 3);
     assert_eq!(history.changes[2].description.trim(), "Initial change");
@@ -163,4 +174,66 @@ fn isolated_perforce_workspace() {
         std::fs::read_to_string(notes).unwrap(),
         "edited while offline"
     );
+    check_partial_reconcile(&connection);
+}
+
+#[cfg(test)]
+fn check_team_shelves(connection: &P4Connection) {
+    let remote = std::env::var("P4RROT_TEST_PEER_SHELF").unwrap();
+    let shelves = |user, client| {
+        list_shelves(connection, user, client, None)
+            .unwrap()
+            .changes
+    };
+    assert_eq!(shelves("", "").len(), 2);
+    for (user, client) in [("peer", ""), ("", "peer-client"), ("peer", "peer-client")] {
+        let rows = shelves(user, client);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, remote);
+        assert_eq!(rows[0].user, "peer");
+        assert_eq!(rows[0].client, "peer-client");
+        assert!(rows[0].shelved);
+    }
+    assert!(shelves("peer", "test-client").is_empty());
+    let detail = shelf_detail(connection, &remote).unwrap();
+    assert_eq!(detail.id, remote);
+    assert_eq!(detail.user, "peer");
+    assert_eq!(detail.client, "peer-client");
+    assert_eq!(detail.description.trim(), "Peer notes");
+    assert!(detail.shelved);
+    assert_eq!(detail.files.len(), 1);
+    assert_eq!(detail.files[0].depot_path, "//depot/art/notes.txt");
+    assert_eq!(detail.files[0].action, "edit");
+    assert!(detail.files[0].shelved);
+}
+
+#[cfg(test)]
+fn check_partial_reconcile(connection: &P4Connection) {
+    let folder = std::path::Path::new(&connection.root).join("partial");
+    let paths = ["partial/editable.txt", "partial/exclusive.txt"].map(|relative| {
+        offline_edit(&connection.root, relative).unwrap();
+        let path = std::path::Path::new(&connection.root).join(relative);
+        std::fs::write(&path, "edited while offline").unwrap();
+        path.to_str().unwrap().to_owned()
+    });
+    let scopes = [folder.to_str().unwrap().to_owned()];
+    let error = preview_reconcile(connection, &scopes, |_| {}).unwrap_err();
+    assert!(error.to_string().contains("exclusive.txt"), "{error}");
+
+    // Apply rechecks the preview, so exercise the mutating batch directly too.
+    let args = ["-ztag", "reconcile", "-e", "-a", "-d", "-c", "default"].map(str::to_owned);
+    let error = review::run_files(connection, &args, &paths).unwrap_err();
+    assert!(error.to_string().contains("exclusive.txt"), "{error}");
+    let opened = review::run(connection, &["opened", "-a", "//depot/partial/..."]).unwrap();
+    for (file, owner) in [
+        ("editable.txt", "sample@test-client"),
+        ("exclusive.txt", "peer@peer-client"),
+    ] {
+        assert!(
+            opened
+                .lines()
+                .any(|line| line.contains(file) && line.contains(owner)),
+            "{opened}"
+        );
+    }
 }

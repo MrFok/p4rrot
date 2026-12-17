@@ -534,6 +534,7 @@ fn probe_child(
     capture_child(
         child,
         tree,
+        None,
         deadline,
         CaptureLimits {
             bytes: PROBE_OUTPUT_LIMIT,
@@ -553,48 +554,73 @@ struct CaptureLimits {
 fn capture_child(
     child: Child,
     tree: crate::platform::ProbeProcessTreeGuard,
+    input: Option<&str>,
     deadline: Instant,
     limits: CaptureLimits,
 ) -> AppResult<std::process::Output> {
-    let mut process = OwnedChild {
+    let process = OwnedChild {
         child,
         tree,
         reaped: false,
     };
+    // Drop the process guard before joining workers blocked on the child's pipes.
+    thread::scope(|scope| capture_pipes(scope, process, input, deadline, limits))
+}
+
+fn capture_pipes<'scope>(
+    scope: &'scope thread::Scope<'scope, '_>,
+    mut process: OwnedChild,
+    input: Option<&'scope str>,
+    deadline: Instant,
+    limits: CaptureLimits,
+) -> AppResult<std::process::Output> {
+    enum Pipe {
+        Stdin,
+        Stdout,
+        Stderr,
+    }
     let (sender, receiver) = mpsc::channel();
-    for (stdout, pipe) in [
+    if let Some(text) = input {
+        let mut stdin = process.child.stdin.take().expect("piped stdin");
+        let sender = sender.clone();
+        scope.spawn(move || {
+            let result = stdin.write_all(text.as_bytes());
+            let _ = sender.send((Pipe::Stdin, result.map(|()| Vec::new())));
+        });
+    }
+    for (stream, pipe) in [
         (
-            true,
+            Pipe::Stdout,
             Box::new(process.child.stdout.take().expect("piped stdout")) as Box<dyn Read + Send>,
         ),
         (
-            false,
+            Pipe::Stderr,
             Box::new(process.child.stderr.take().expect("piped stderr")) as Box<dyn Read + Send>,
         ),
     ] {
         let sender = sender.clone();
-        thread::spawn(move || {
+        scope.spawn(move || {
             let mut bytes = Vec::with_capacity(limits.bytes + 1);
             let result = pipe.take((limits.bytes + 1) as u64).read_to_end(&mut bytes);
-            let _ = sender.send((stdout, result.map(|_| bytes)));
+            let _ = sender.send((stream, result.map(|_| bytes)));
         });
     }
     drop(sender);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..2 + usize::from(input.is_some()) {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let (is_stdout, bytes) = receiver
+        let (stream, bytes) = receiver
             .recv_timeout(remaining)
             .map_err(|_| AppError::msg(limits.timeout))?;
         let bytes = bytes?;
         if bytes.len() > limits.bytes {
             return Err(AppError::msg(limits.overflow));
         }
-        if is_stdout {
-            stdout = bytes;
-        } else {
-            stderr = bytes;
+        match stream {
+            Pipe::Stdin => (),
+            Pipe::Stdout => stdout = bytes,
+            Pipe::Stderr => stderr = bytes,
         }
     }
     let status = loop {
@@ -635,6 +661,7 @@ pub(super) fn run_label_preview(env: &P4Env, args: &[&str]) -> AppResult<String>
             capture_child(
                 child,
                 tree,
+                None,
                 started + Duration::from_secs(30),
                 CaptureLimits {
                     bytes: 524_288,
@@ -880,6 +907,27 @@ fn finish_parts(ok: bool, stdout: String, stderr: String) -> AppResult<String> {
     Ok(stdout)
 }
 
+fn sign_in_output(
+    command: &mut Command,
+    input: Option<&str>,
+    timeout: Duration,
+) -> AppResult<std::process::Output> {
+    let deadline = Instant::now() + timeout;
+    let (child, tree) = crate::platform::spawn_probe_command(command)
+        .map_err(|err| p4_start_error(command.get_program(), err))?;
+    capture_child(
+        child,
+        tree,
+        input,
+        deadline,
+        CaptureLimits {
+            bytes: 65_536,
+            timeout: "Perforce sign-in timed out. Check your server connection.",
+            overflow: "Perforce sign-in response is too large.",
+        },
+    )
+}
+
 fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::process::Output> {
     let program = require_p4()?;
     let mut command = prepared(program, env, args);
@@ -889,15 +937,16 @@ fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::p
         Stdio::null()
     });
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut trace = (!args.iter().any(|arg| matches!(*arg, "login" | "login2")))
-        .then(|| CommandTrace::new(diagnostic_code(args), &command));
+    let command_args = args.strip_prefix(&["-ztag"]).unwrap_or(args);
+    if matches!(command_args, ["login" | "login2", ..]) {
+        return sign_in_output(&mut command, input, Duration::from_secs(30));
+    }
+    let mut trace = CommandTrace::new(diagnostic_code(args), &command);
     // Sync estimates, revision lookups and auto-resolve run inside the same
     // scope as the transfer. They have no input and must stop with it.
     if input.is_none() && activity::current_cancel().is_some() {
         let result = collect_activity_output(&mut command, None);
-        if let Some(trace) = &mut trace {
-            trace.output(&result);
-        }
+        trace.output(&result);
         return result;
     }
     let result = (|| {
@@ -915,9 +964,7 @@ fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::p
             .wait_with_output()
             .map_err(|err| AppError::msg(err.to_string()))
     })();
-    if let Some(trace) = &mut trace {
-        trace.output(&result);
-    }
+    trace.output(&result);
     result
 }
 
@@ -1138,15 +1185,70 @@ pub enum LoginStep {
     CodeRequired,
 }
 
-fn factor_status(env: &P4Env) -> AppResult<Option<String>> {
+#[derive(Debug, PartialEq)]
+enum FactorStatus {
+    PasswordOnly,
+    Required,
+    Validated,
+}
+
+fn factor_status(env: &P4Env) -> AppResult<FactorStatus> {
     let output = run_p4(env, &["-ztag", "login2", "-s"], None)?;
-    reject_untrusted_server(&output_message(&output))?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("... status ")
-                .map(|s| s.trim().to_owned())
-        }))
+    parse_factor_status(
+        output.status.success(),
+        &decode_p4_text(&output.stdout),
+        &decode_p4_text(&output.stderr),
+    )
+}
+
+// Password-only servers can reply in plain text even with -ztag.
+fn password_only_response(message: &str) -> bool {
+    let diagnostic = message.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        diagnostic.as_str(),
+        "unknown command.  try 'p4 help' for info"
+            | "unknown command. try 'p4 help' for info"
+            | "unknown command: login2"
+            | "login2 is not supported"
+            | "multi factor authentication is not configured"
+            | "multi-factor authentication is not configured"
+            | "two-factor authentication is not configured"
+    ) || diagnostic
+        .strip_prefix("user ")
+        .and_then(|line| line.split_once(' '))
+        .is_some_and(|(user, rest)| {
+            !user.is_empty()
+                && !user.chars().any(char::is_whitespace)
+                && rest == "does not use multi factor authentication"
+        })
+}
+
+fn parse_factor_status(ok: bool, stdout: &str, stderr: &str) -> AppResult<FactorStatus> {
+    let message = combine(stderr, stdout);
+    reject_untrusted_server(&message)?;
+    if password_only_response(&message) {
+        return Ok(FactorStatus::PasswordOnly);
+    }
+    if !ok || !stderr.trim().is_empty() {
+        return Err(AppError::msg(
+            "Could not check Perforce verification status. Check your sign-in and server connection.",
+        ));
+    }
+    let malformed = || AppError::msg("Perforce returned an unexpected verification status.");
+    let mut status = None;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let (key, value) = line
+            .strip_prefix("... ")
+            .and_then(|tag| tag.split_once(' '))
+            .ok_or_else(malformed)?;
+        match (key, value.trim()) {
+            ("user" | "host", value) if !value.is_empty() => (),
+            ("status", "required") if status.is_none() => status = Some(FactorStatus::Required),
+            ("status", "validated") if status.is_none() => status = Some(FactorStatus::Validated),
+            _ => return Err(malformed()),
+        }
+    }
+    status.ok_or_else(malformed)
 }
 
 pub fn login(env: &P4Env, password: &str) -> AppResult<()> {
@@ -1170,19 +1272,19 @@ pub fn sign_in(env: &P4Env, password: &str, code: &str) -> AppResult<LoginStep> 
     bare.client.clear();
     if !password.is_empty() {
         login(&bare, password)?;
-        if factor_status(&bare)?.as_deref() != Some("required") {
-            return Ok(LoginStep::Ready);
-        }
-        return Ok(LoginStep::CodeRequired);
+        return Ok(match factor_status(&bare)? {
+            FactorStatus::Required => LoginStep::CodeRequired,
+            FactorStatus::PasswordOnly | FactorStatus::Validated => LoginStep::Ready,
+        });
     }
     if code.is_empty() || code.len() > 32 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(AppError::msg("Enter a numeric verification code."));
     }
-    if factor_status(&bare)?.as_deref() != Some("required") {
+    if factor_status(&bare)? != FactorStatus::Required {
         return Err(AppError::msg("No verification challenge is active."));
     }
     let output = run_p4(&bare, &["login2"], Some(&format!("{code}\n")))?;
-    if !output.status.success() || factor_status(&bare)?.as_deref() != Some("validated") {
+    if !output.status.success() || factor_status(&bare)? != FactorStatus::Validated {
         return Err(AppError::msg("Perforce could not verify the code."));
     }
     Ok(LoginStep::Ready)
@@ -1268,6 +1370,105 @@ fn looks_like_diff(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn factor_status_recognizes_tagged_challenges_and_confirmations() {
+        use super::{parse_factor_status, FactorStatus};
+        for (tag, expected) in [
+            ("required", FactorStatus::Required),
+            ("validated", FactorStatus::Validated),
+        ] {
+            let stdout =
+                format!("... user sample\r\n... host 127.0.0.1\r\n... status {tag}\r\n\r\n");
+            assert_eq!(parse_factor_status(true, &stdout, "").unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn factor_status_accepts_explicit_password_only_responses() {
+        use super::{parse_factor_status, FactorStatus};
+        for (ok, stdout, stderr) in [
+            (
+                true,
+                "User sample does not use multi factor authentication.\r\n",
+                "",
+            ),
+            (false, "", "Unknown command.  Try 'p4 help' for info."),
+            (false, "", "Unknown command: login2"),
+            (false, "", "Multi-factor authentication is not configured."),
+            (false, "Two-factor authentication is not configured.", ""),
+        ] {
+            assert_eq!(
+                parse_factor_status(ok, stdout, stderr).unwrap(),
+                FactorStatus::PasswordOnly
+            );
+        }
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn sign_in_timeout_stops_blocked_pipes_without_exposing_input() {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+        let secret = "Synthetic!Pass123";
+        let code = "654321";
+        let input = format!("{secret} {code}\n{}", "x".repeat(1_000_000));
+        #[cfg(windows)]
+        let mut command = crate::platform::background_command("cmd.exe");
+        #[cfg(windows)]
+        command.args([
+            "/d",
+            "/q",
+            "/c",
+            "set /p answer= & set answer 1>&2 & ping -n 15 127.0.0.1 >nul",
+        ]);
+        #[cfg(unix)]
+        let mut command = crate::platform::background_command("/bin/sh");
+        #[cfg(unix)]
+        command.args(["-c", "read answer; echo \"$answer\" >&2; sleep 15"]);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let start = Instant::now();
+        let error = super::sign_in_output(&mut command, Some(&input), Duration::from_millis(500))
+            .unwrap_err()
+            .to_string();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(error.contains("timed out"));
+        assert!(!error.contains(secret));
+        assert!(!error.contains(code));
+    }
+
+    #[test]
+    fn factor_status_rejects_failures_and_ambiguous_results() {
+        for (ok, stdout, stderr) in [
+            (false, "", "Connect to server failed; check P4PORT."),
+            (false, "... status validated", "Server unavailable."),
+            (false, "", "Perforce password (P4PASSWD) invalid or unset."),
+            (false, "", "Unknown option: -s"),
+            (
+                false,
+                "",
+                "Unknown command.  Try 'p4 help' for info.\nConnection reset.",
+            ),
+            (false, "", ""),
+            (true, "", ""),
+            (true, "... user sample", ""),
+            (true, "... status ", ""),
+            (true, "... status pending", ""),
+            (true, "... status validated\n... status required", ""),
+            (true, "... status validated\n... code error", ""),
+            (true, "... status validated", "Your session has expired."),
+            (true, "unknown response", ""),
+            (true, "... status required", "Run p4 trust"),
+        ] {
+            assert!(
+                super::parse_factor_status(ok, stdout, stderr).is_err(),
+                "{ok} {stdout} {stderr}"
+            );
+        }
+    }
+
     #[test]
     fn preview_prefix_distinguishes_an_exact_end_from_omitted_content() {
         use super::read_prefix;
@@ -1559,6 +1760,9 @@ mod tests {
         let command = prepared("p4".into(), &env, &["reconcile", "-e", "-a", "-d"]);
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(command.get_current_dir(), Some(temporary.path()));
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "P4PASSWD" && value.is_none()));
         assert!(!command.get_envs().any(|(key, _)| key == "P4CONFIG"));
         assert_eq!(args[0], "-d");
         assert_eq!(args[1], temporary.path());
