@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Read,
     path::{Component, Path},
@@ -412,8 +412,16 @@ impl<R: Reader> Capture<'_, R> {
         Ok(())
     }
 
-    fn run(mut self, recheck: Option<&str>) -> Result<Report> {
+    fn run(mut self, selected_paths: &[String], recheck: Option<&str>) -> Result<Report> {
+        let selected: HashSet<_> = selected_paths.iter().map(String::as_str).collect();
+        if selected.is_empty() || selected.len() != selected_paths.len() {
+            return Err("invalid_scope");
+        }
         let mut files = membership(self.p4, self.c, self.id, self.source)?;
+        files.retain(|file| file.action != "stream" && selected.contains(file.path.as_str()));
+        if files.len() != selected.len() {
+            return Err("selection_changed");
+        }
         if self.source == Source::Opened {
             let count = files.len().min(FILES);
             for batch in files[..count].chunks_mut(24) {
@@ -494,6 +502,7 @@ async fn execute(
     connection: P4Connection,
     change_id: String,
     source: Source,
+    selected_paths: Vec<String>,
     run_id: String,
     expected: Option<String>,
 ) -> Result<Report> {
@@ -519,7 +528,7 @@ async fn execute(
             cancel: &flag,
             remaining: TOTAL,
         }
-        .run(expected.as_deref())
+        .run(&selected_paths, expected.as_deref())
     })
     .await;
     RUNS.lock().map_err(|_| "failed")?.remove(&run_id);
@@ -532,24 +541,34 @@ pub(crate) async fn p4_presubmit_review(
     connection: P4Connection,
     change_id: String,
     source: Source,
+    selected_paths: Vec<String>,
     run_id: String,
 ) -> Result<Report> {
-    execute(connection, change_id, source, run_id, None).await
+    execute(connection, change_id, source, selected_paths, run_id, None).await
 }
 #[tauri::command]
 pub(crate) async fn p4_presubmit_recheck(
     connection: P4Connection,
     change_id: String,
     source: Source,
+    selected_paths: Vec<String>,
     run_id: String,
     snapshot_id: String,
 ) -> Result<bool> {
-    Ok(
-        execute(connection, change_id, source, run_id, Some(snapshot_id))
-            .await?
-            .status
-            == "current",
+    match execute(
+        connection,
+        change_id,
+        source,
+        selected_paths,
+        run_id,
+        Some(snapshot_id),
     )
+    .await
+    {
+        Ok(report) => Ok(report.status == "current"),
+        Err("selection_changed") => Ok(false),
+        Err(reason) => Err(reason),
+    }
 }
 #[tauri::command]
 pub(crate) fn p4_presubmit_cancel(run_id: String) {

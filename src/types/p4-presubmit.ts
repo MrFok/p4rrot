@@ -5,6 +5,7 @@ export interface ReviewRequest {
   connection: P4Connection;
   changeId: string;
   source: ReviewSource;
+  selectedPaths: string[];
   runId: string;
 }
 

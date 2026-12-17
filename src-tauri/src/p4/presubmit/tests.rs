@@ -8,6 +8,7 @@ struct Fixture {
     shelf: String,
     unresolved: bool,
     extra: Vec<Value>,
+    selected: Vec<String>,
     remaining: usize,
 }
 impl Fixture {
@@ -21,6 +22,7 @@ impl Fixture {
             shelf: "debugger;".into(),
             unresolved: false,
             extra: vec![],
+            selected: vec!["//d/a.ts".into()],
             remaining: TOTAL,
         }
     }
@@ -42,7 +44,7 @@ impl Fixture {
             cancel: &AtomicBool::new(false),
             remaining: self.remaining,
         }
-        .run(expected)
+        .run(&self.selected, expected)
     }
 }
 impl Reader for Fixture {
@@ -88,15 +90,50 @@ impl Reader for Fixture {
 }
 
 #[test]
-fn matching_test_in_reordered_batch_suppresses_hint() {
+fn only_selected_files_affect_coverage_hints_and_snapshot() {
     let mut f = Fixture::new();
+    let first = f.run("default", Source::Opened, None).unwrap();
     f.extra.push(json!({"change":"default","client":"ws","user":"me","depotFile":"//d/a.test.ts","action":"add","type":"text"}));
+    let selected = f.run("default", Source::Opened, None).unwrap();
+    assert_eq!(selected.files.len(), 1);
+    assert_eq!(selected.files[0].path, "//d/a.ts");
+    assert_eq!(selected.findings[0].rule, "companion");
+    assert_eq!(selected.snapshot_id, first.snapshot_id);
+
+    f.selected.push("//d/a.test.ts".into());
     fs::write(f.root.path().join("a.test.ts"), "tests").unwrap();
     let report = f.run("default", Source::Opened, None).unwrap();
     assert_eq!(report.status, "complete_clean");
     assert!(report.findings.is_empty());
     assert_eq!(report.files[0].base, None);
     assert_eq!(report.files[1].base, Some(3));
+    assert_ne!(report.snapshot_id, first.snapshot_id);
+    f.selected.reverse();
+    let recheck = f
+        .run("default", Source::Opened, Some(&report.snapshot_id))
+        .unwrap();
+    assert_eq!(recheck.status, "current");
+    f.extra.clear();
+    assert!(matches!(
+        f.run("default", Source::Opened, Some(&report.snapshot_id)),
+        Err("selection_changed")
+    ));
+}
+
+#[test]
+fn invalid_selections_never_expand_to_the_whole_source() {
+    let mut f = Fixture::new();
+    for paths in [
+        vec![],
+        vec!["//d/a.ts", "//d/a.ts"],
+        vec!["//d/a.ts", "//d/other.ts"],
+        vec!["//d/..."],
+        vec!["//d/a.ts#3"],
+    ] {
+        f.selected = paths.into_iter().map(String::from).collect();
+        assert!(f.run("default", Source::Opened, None).is_err());
+        assert!(f.run("42", Source::Shelved, None).is_err());
+    }
 }
 
 #[test]
@@ -122,7 +159,7 @@ fn scope_and_source_are_bound() {
 }
 
 #[test]
-fn changed_disk_base_and_membership_invalidate_snapshot() {
+fn changed_disk_base_and_unresolved_state_invalidate_snapshot() {
     let mut f = Fixture::new();
     let first = f.run("default", Source::Opened, None).unwrap();
     assert_eq!(first.findings[0].rule, "companion");
@@ -141,13 +178,10 @@ fn changed_disk_base_and_membership_invalidate_snapshot() {
     f.base = "changed".into();
     stale(&f);
     f.base = "old".into();
-    f.extra
-        .push(json!({"change":"default","client":"ws","user":"me","stream":"//d/main"}));
-    stale(&f);
     f.unresolved = true;
+    stale(&f);
     let report = f.run("default", Source::Opened, None).unwrap();
-    assert_eq!(report.status, "partial");
-    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.status, "complete_with_findings");
     assert_eq!(report.findings[0].rule, "unresolved");
 }
 
