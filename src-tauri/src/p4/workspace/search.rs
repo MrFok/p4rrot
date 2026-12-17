@@ -15,15 +15,18 @@ pub(super) struct Walker {
     directories: VecDeque<PathBuf>,
     current: Option<fs::ReadDir>,
     query: String,
+    relative_to: Option<PathBuf>,
 }
 
 impl Walker {
     pub(super) fn new(root: PathBuf, query: &str) -> Self {
+        let query = query.trim().replace('\\', "/").to_lowercase();
         Self {
+            relative_to: query.contains('/').then(|| root.clone()),
             root: Some(root),
             directories: VecDeque::new(),
             current: None,
-            query: query.trim().to_lowercase(),
+            query,
         }
     }
 
@@ -69,7 +72,17 @@ impl Walker {
             if kind.is_dir() && !generated_dir(&name) {
                 self.directories.push_back(entry.path());
             }
-            if name.to_lowercase().contains(&self.query) {
+            let matches = match &self.relative_to {
+                Some(root) => entry.path().strip_prefix(root).is_ok_and(|relative| {
+                    relative
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .to_lowercase()
+                        .contains(&self.query)
+                }),
+                None => name.to_lowercase().contains(&self.query),
+            };
+            if matches {
                 let mut hit = plain_dir(&name, &entry.path());
                 hit.dir = kind.is_dir();
                 hits.push(hit);
@@ -135,6 +148,9 @@ impl tauri::Resource for WorkspaceSearch {
         activity::cancel_activity(&self.activity);
     }
 }
+
+#[cfg(test)]
+mod traversal_tests;
 
 #[cfg(test)]
 mod tests {
