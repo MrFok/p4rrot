@@ -22,13 +22,16 @@ const env = {
   P4TRUST: join(temp, "trust"),
   P4RROT_TEST_ROOT: root,
 };
+delete env.P4PASSWD;
+const peer = { user: "peer", client: "peer-client", cwd: join(temp, "peer") };
+const sample = { user: env.P4USER, client: env.P4CLIENT, cwd: root };
 const bundled = process.platform === "win32" && process.env.ProgramFiles
   ? join(process.env.ProgramFiles, "Perforce", "DVCS", "p4d.exe") : "p4d";
 
-function p4(args, input) {
+function p4(args, input, { user, client, cwd } = sample) {
   if (server.exitCode !== null) throw new Error("Test server exited unexpectedly");
-  return execFileSync("p4", ["-p", port, "-u", env.P4USER, "-c", env.P4CLIENT, ...args], {
-    cwd: root, input, env, windowsHide: true, timeout: 8000, encoding: "utf8",
+  return execFileSync("p4", ["-p", port, "-u", user, "-c", client, ...args], {
+    cwd, input, env, windowsHide: true, timeout: 8000, encoding: "utf8",
     stdio: ["pipe", "pipe", "pipe"],
   });
 }
@@ -63,8 +66,9 @@ async function waitForServer() {
   }
 }
 
-function createClient() {
-  p4(["client", "-i"], "Client: test-client\nOwner: sample\nRoot: " + root + "\nView:\n\t//depot/... //test-client/...\n");
+function createClient(workspace = sample) {
+  const { user, client, cwd } = workspace;
+  p4(["client", "-i"], `Client: ${client}\nOwner: ${user}\nRoot: ${cwd}\nView:\n\t//depot/... //${client}/...\n`, workspace);
 }
 
 async function seedWorkspace() {
@@ -73,7 +77,11 @@ async function seedWorkspace() {
   await writeFile(file, "first\n");
   await mkdir(join(root, "art"));
   await writeFile(join(root, "art", "notes.txt"), "original\n");
-  p4(["add", "hello.txt", "art/notes.txt"]);
+  await mkdir(join(root, "partial"));
+  await writeFile(join(root, "partial", "editable.txt"), "original\n");
+  await writeFile(join(root, "partial", "exclusive.txt"), "exclusive\n");
+  p4(["add", "hello.txt", "art/notes.txt", "partial/editable.txt"]);
+  p4(["add", "-t", "text+l", "partial/exclusive.txt"]);
   p4(["submit", "-d", "Initial change"]);
   for (const text of ["second", "third"]) {
     p4(["edit", "hello.txt"]);
@@ -85,10 +93,30 @@ async function seedWorkspace() {
   p4(["edit", "-c", id, "hello.txt"]);
   await appendFile(file, "working\n");
   p4(["shelve", "-c", id]);
+
+  await mkdir(peer.cwd);
+  createClient(peer);
+  const asPeer = (args, input) => p4(args, input, peer);
+  asPeer(["sync", "//depot/..."]);
+  const remote = asPeer(["change", "-i"], "Change: new\nClient: peer-client\nUser: peer\nDescription:\n\tPeer notes\n");
+  const remoteId = remote.match(/Change (\d+)/)[1];
+  asPeer(["edit", "-c", remoteId, "art/notes.txt"]);
+  await appendFile(join(peer.cwd, "art", "notes.txt"), "peer edit\n");
+  asPeer(["shelve", "-c", remoteId]);
+  asPeer(["revert", "art/notes.txt"]);
+  asPeer(["edit", "partial/exclusive.txt"]);
+  env.P4RROT_TEST_PEER_SHELF = remoteId;
+
+  return setPassword();
+}
+
+function setPassword() {
+  const secret = "Test!" + crypto.randomUUID() + "A";
+  p4(["passwd"], secret + "\n" + secret + "\n");
+  return secret;
 }
 
 async function seedMfa() {
-  const secret = "Test!" + crypto.randomUUID() + "A";
   await writeFile(join(db, "local-auth.cjs"), [
     "const phase = process.argv[2];",
     "if (phase === 'pre') console.log(JSON.stringify({ status: 0, methodlist: [['app', 'Test code']] }));",
@@ -99,19 +127,18 @@ async function seedMfa() {
     "}",
   ].join("\n"));
   const user = "User: sample\nEmail: sample@example.test\nFullName: Sample\n";
-  const passwordInput = secret + "\n" + secret + "\n";
   p4(["user", "-i"], user);
-  p4(["passwd"], passwordInput);
+  const secret = setPassword();
   p4(["login"], secret + "\n");
   const triggers = ["pre", "init", "check"].map(phase =>
     "\t" + phase + " auth-" + phase + "-2fa auth \"node local-auth.cjs " + phase + "\"\n");
   p4(["triggers", "-i"], "Triggers:\n" + triggers.join(""));
   p4(["user", "-f", "-i"], user + "AuthMethod: perforce+2fa\n");
-  p4(["passwd"], passwordInput);
+  p4(["passwd"], secret + "\n" + secret + "\n");
   await stopServer();
   server = startServer();
   await waitForServer();
-  env.P4RROT_TEST_PASSWORD = secret;
+  return secret;
 }
 
 const mfa = process.argv.includes("--mfa");
@@ -123,8 +150,7 @@ try {
     const { comparePreviews } = await import("./compare-p4.mjs");
     await comparePreviews(root, p4);
   } else {
-    if (mfa) await seedMfa();
-    else await seedWorkspace();
+    env.P4RROT_TEST_PASSWORD = await (mfa ? seedMfa() : seedWorkspace());
     const test = spawn("cargo", ["test", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--lib",
       mfa ? "isolated_perforce_mfa" : "isolated_perforce_workspace", "--", "--ignored", "--nocapture"], { env, windowsHide: true, stdio: "inherit" });
     const [code] = await once(test, "exit");
