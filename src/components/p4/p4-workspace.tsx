@@ -1,5 +1,7 @@
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { t, useTranslation } from "@/i18n";
+import { ChangelistJump } from "./p4-changelist-jump";
+import type { JumpTarget } from "@/lib/p4-navigation";
 import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import { WorkspaceSkeleton } from "@/components/skeletons";
 import { P4Offline } from "./p4-offline";
@@ -15,11 +17,15 @@ const P4Submitted = lazy(() => import("@/components/p4/p4-submitted").then((modu
 export function P4Workspace() {
   useTranslation();
   const { view, error, connection, reconnect, offline, workOffline } = useP4Pick(["view", "error", "connection", "reconnect", "offline", "workOffline"]);
+  const [jump, setJump] = useState<JumpTarget | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
 
   const [session, setSession] = useState({ connection, key: 0 });
-  if (session.connection !== connection) setSession({ connection, key: session.key + 1 });
+  if (session.connection !== connection) {
+    setJump(null);
+    setSession({ connection, key: session.key + 1 });
+  }
 
   if (offline) return <P4Offline />;
   if (!connection && !error) return <WorkspaceSkeleton />;
@@ -43,13 +49,14 @@ export function P4Workspace() {
 
   return (
     <div key={session.key} className="flex h-full min-h-0 flex-col">
+      <ChangelistJump onJump={setJump} />
       <Suspense fallback={<WorkspaceSkeleton />}>
         <P4Files>
           {view === "workspace" ? null : <P4ViewBoundary key={view}>
-            {view === "shelves" ? <P4Shelves /> : view === "submitted" ? <P4Submitted /> : (
+            {view === "shelves" ? <P4Shelves /> : view === "submitted" ? <P4Submitted jump={jump?.view === "submitted" ? jump.change : undefined} onJumpHandled={() => setJump(null)} /> : (
               <ResizablePanelGroup orientation="vertical">
                 <ResizablePanel id="pending-pane" minSize="200px">
-                  <P4Pending showHistory={showHistory} onToggleHistory={() => setShowHistory(!showHistory)} />
+                  <P4Pending jump={jump?.view === "pending" ? jump.change : undefined} onJumpHandled={() => setJump(null)} showHistory={showHistory} onToggleHistory={() => setShowHistory(!showHistory)} />
                 </ResizablePanel>
                 {showHistory && <>
                   <ResizableHandle withHandle />

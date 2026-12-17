@@ -1,7 +1,7 @@
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { onWorkspaceAction } from "@/lib/p4-navigation";
 import { CopyItem, FileItems } from "./p4-menu-items";
-import { groupByIssue } from "@/lib/change-groups";
+import { pendingGroups } from "@/lib/change-groups";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName } from "./p4-path-labels";
 import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
@@ -41,7 +41,7 @@ import { pendingChangeDescription } from "@/state/p4-session";
 import type { P4Changelist } from "@/types/p4";
 import { t, useTranslation } from "@/i18n";
 
-export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boolean; onToggleHistory: () => void }) {
+export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }: { jump?: P4Changelist; onJumpHandled?: () => void; showHistory: boolean; onToggleHistory: () => void }) {
   const panels = usePanelGroupLayout("p4Pending");
   const { t } = useTranslation();
   const p4 = useP4Pick([
@@ -53,7 +53,11 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
     "submitShelf",
   ]);
   const [grouped, setGrouped] = useState(false);
-  const groups = grouped ? groupByIssue(p4.pending) : [{ key: null, changes: p4.pending }];
+  const [filter, setFilter] = useState("");
+  const groups = pendingGroups(p4.pending, filter, grouped, id => {
+    const shelf = p4.pendingShelves[id];
+    return shelf?.status === "ready" ? shelf.detail.files : [];
+  });
   const [removeStream, setRemoveStream] = useState<string | null>(null);
   const [overwrite, setOverwrite] = useState<{ ids: string[]; run: () => void; connection: typeof p4.connection } | null>(null);
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
@@ -83,7 +87,7 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
   const canDeleteChange = changeToDelete != null && !changeToDelete.shelved && !changeToDelete.stream && !changeToDelete.shelvedStream && changeToDelete.files.length === 0;
   const dialogChange = changeDialog ? p4.pending.find((change) => change.id === changeDialog.id) : null;
 
-  const selected = p4.pending.find(change => change.id === p4.selectedChange);
+  const selected = groups.flatMap(group => group.changes).find(change => change.id === p4.selectedChange);
   const selectedShelf = p4.pendingShelves[p4.selectedChange];
   const needsShelf = selected?.shelved && (!p4.selectedFile || p4.selectedShelved);
   const { loadPendingShelf } = p4;
@@ -114,6 +118,27 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
     setResolving(null);
     if (p4.resolveRequest) p4.dismissResolveRequest(p4.resolveRequest.id);
   }
+
+  function changeFilter(value: string) {
+    setFilter(value);
+    setPicked(new Set());
+    anchor.current = null;
+  }
+
+  if (jump && filter) {
+    setFilter("");
+    setPicked(new Set());
+  }
+
+  useEffect(() => {
+    if (!jump || !fileViewport) return;
+    anchor.current = null;
+    setExpanded(current => new Set(current).add(jump.id));
+    const button = fileViewport.querySelector<HTMLButtonElement>(`[data-change="${jump.id}"] button + button`);
+    button?.focus();
+    button?.scrollIntoView?.({ block: "nearest" });
+    onJumpHandled?.();
+  }, [jump, fileViewport, onJumpHandled, setExpanded]);
 
   function toggleShelved(id: string) {
     setShelvedOpen((current) => {
@@ -273,7 +298,7 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
   }
 
   function openedMenu(entry: PendingFile, file: PendingDragFile) {
-    const targets = openedSelection(p4.pending, picked, file, entry.action);
+    const targets = openedSelection(groups.flatMap(group => group.changes), picked, file, entry.action);
     const canShelve = targets.some((item) => item.change !== "default");
     return (
       <ContextMenuContent className="min-w-44">
@@ -357,6 +382,13 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
               <Button type="button" size="xs" variant="ghost" disabled={p4.busy} onClick={() => setCreating(true)}>
                 <PlusIcon />{t("p4.new")}</Button>
             </div>
+            <div className="flex items-center gap-1 border-b p-2">
+              <input type="search" className="min-w-0 flex-1 rounded border px-2 py-1 text-xs"
+                aria-label={t("p4.filterPending")} placeholder={t("p4.filterPending")}
+                value={filter} onChange={event => changeFilter(event.target.value)} />
+              {filter && <Button size="xs" variant="ghost" onClick={() => changeFilter("")}>{t("p4.clearPending")}</Button>}
+            </div>
+            {filter && !groups.length && <p role="status" className="p-3 text-sm text-muted-foreground">{t("p4.noPendingMatches")}</p>}
             <div ref={setFileViewport} className={cn("min-h-0 flex-1 overflow-auto px-1 py-1", dragKind && "[&_*]:cursor-grabbing")}>
               <div>
               {groups.map(group => (

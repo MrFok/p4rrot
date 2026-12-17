@@ -59,6 +59,7 @@ export function CommandCenter() {
     }
     if (perforceOpen && !p4.offline) {
       list.push(
+        ...(p4.connection ? [{ id: "jump-change", label: t("p4.jumpChange"), group: t("desktop.commandPalette.navigate"), run: () => requestWorkspaceAction("jump") }] : []),
         { id: "depot-tree", label: t("p4.depot"), group: t("desktop.commandPalette.navigate"), shortcut: "depotTree", run: () => showTree("depot") },
         { id: "workspace-tree", label: t("p4.workspace"), group: t("desktop.commandPalette.navigate"), shortcut: "workspaceTree", run: () => showTree("workspace") },
         { id: "workspaces", label: t("p4.editWorkspace"), group: t("desktop.commandPalette.navigate"), shortcut: "workspaces", run: () => p4.setWorkspaceOpen(true) },
