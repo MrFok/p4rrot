@@ -1,8 +1,22 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { forgetOfflineHistory, loadOfflineHistory, saveOfflineHistory } from "./p4-offline-history";
 
-afterEach(() => localStorage.clear());
+afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
+
+it("loads old Windows casing, replaces stale aliases and clears history from any spelling", () => {
+  vi.stubGlobal("navigator", {userAgent: "Windows"});
+  const legacy = "p4rrot.history.v1.C:\\Sample";
+  const saved = {pending: [], submitted: []};
+  localStorage.setItem(legacy, JSON.stringify(saved));
+  expect(loadOfflineHistory("c:/sample")).toEqual(saved);
+  saveOfflineHistory("C:\\Sample", saved);
+  expect(localStorage.getItem(legacy)).toBeNull();
+  expect(localStorage.getItem("p4rrot.history.v1.c:\\sample")).toBeTruthy();
+  localStorage.setItem(legacy, JSON.stringify(saved));
+  forgetOfflineHistory("C:/SAMPLE");
+  expect(loadOfflineHistory("C:\\Sample")).toBeNull();
+});
 
 it("saves only bounded summaries and depot paths for the selected workspace", () => {
   const row = {

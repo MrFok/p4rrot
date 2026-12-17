@@ -2,7 +2,7 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { rememberOfflineFolder, offlineFolders } from "@/lib/p4-workspace-scan";
+import { rememberOfflineFile, rememberOfflineFolder, offlineFiles, offlineFolders } from "@/lib/p4-workspace-scan";
 import { setLanguagePreference } from "@/i18n";
 import { P4WorkspaceScanDialog } from "./p4-workspace-scan-dialog";
 
@@ -11,9 +11,10 @@ const api = vi.hoisted(() => ({
   open: vi.fn(), close: vi.fn(),
 }));
 let busy = false;
+const connection = {root: "/work", port: "server:1666", user: "alice", client: "example"};
 vi.mock("@tauri-apps/plugin-dialog", () => ({open: api.open}));
 vi.mock("@/state/p4-context", () => ({useP4: () => ({
-  ...api, busy, pending: [], selectedChange: "default", connection: { root: "/work", client: "example" },
+  ...api, busy, pending: [], selectedChange: "default", connection,
 })}));
 const clean = {scopes: ["/work/art"], restoreModified: true, restoreMissing: true, removeUntracked: true, includeIgnored: false};
 const changed = {fingerprint: "original", path: "/work/art/material", action: "restoreModified", revision: "2"};
@@ -23,6 +24,7 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  localStorage.clear();
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   setLanguagePreference("en");
@@ -75,6 +77,8 @@ it.each(["clean", "reconcile"] as const)("requires explicit folders and Scan fro
 });
 
 it("reconciles only the picked changes in the right-clicked folder", async () => {
+  rememberOfflineFile(connection, "art/material");
+  rememberOfflineFile(connection, "art/temporary");
   await render("reconcile", "/work/art");
   expect(api.previewReconcile).not.toHaveBeenCalled();
   await click("Scan");
@@ -82,6 +86,68 @@ it("reconciles only the picked changes in the right-clicked folder", async () =>
   await click("Reconcile 1 file");
   expect(api.applyReconcile).toHaveBeenCalledExactlyOnceWith([{path:changed.path, fingerprint:changed.fingerprint}], "default", "reviewed", ["/work/art"]);
   expect(api.close).toHaveBeenCalledOnce();
+  expect(offlineFiles(connection)).toEqual(["art/temporary"]);
+  expect(offlineFolders(connection)).toEqual(["/work/art"]);
+});
+
+it("does not retire a new reminder when an earlier scan finally reports empty", async () => {
+  rememberOfflineFile(connection, "art/original");
+  let finish!: () => void;
+  api.previewReconcile.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({files: [], fingerprint: ""});
+  }));
+  await render("reconcile");
+  await click("Scan");
+  rememberOfflineFile(connection, "art/late");
+  await act(async () => finish());
+  expect(offlineFiles(connection)).toEqual(["art/late"]);
+  expect(offlineFolders(connection)).toEqual(["/work/art"]);
+});
+
+it("keeps a sibling edited after Scan even when every result is reconciled", async () => {
+  rememberOfflineFile(connection, "art/material");
+  await render("reconcile");
+  await click("Scan");
+  rememberOfflineFile(connection, "art/new");
+  await click("Reconcile 2 files");
+  expect(offlineFiles(connection)).toEqual(["art/new"]);
+  expect(offlineFolders(connection)).toEqual(["/work/art"]);
+});
+
+it.each(["cancel", "failure", "subset"] as const)("remembers manual folders after %s until an empty rescan", async outcome => {
+  await render("reconcile");
+  api.open.mockResolvedValueOnce(["/work/art"]);
+  await click("Add folders");
+  await click("Scan");
+  if (outcome === "failure") {
+    api.applyReconcile.mockRejectedValueOnce(new Error("Exclusive file already opened"));
+    await click("Reconcile 2 files");
+    await click("Cancel");
+  } else if (outcome === "subset") {
+    await check("art/temporary");
+    await click("Reconcile 1 file");
+  } else await click("Cancel");
+  await render("clean");
+  await render("reconcile");
+  expect(document.querySelector('[aria-label="Remove art"]')).not.toBeNull();
+  api.previewReconcile.mockResolvedValueOnce({files: [], fingerprint: ""});
+  await click("Scan");
+  expect(offlineFolders(connection)).toEqual([]);
+});
+
+it("never consumes another client's reminders even when a manual scan is empty", async () => {
+  const other = {...connection, client: "other"};
+  rememberOfflineFile(other, "art/material");
+  rememberOfflineFolder(other, "art");
+  await render("reconcile");
+  expect(button("Scan").disabled).toBe(true);
+  api.open.mockResolvedValueOnce(["/work/art"]);
+  await click("Add folders");
+  api.previewReconcile.mockResolvedValueOnce({files: [], fingerprint: ""});
+  await click("Scan");
+  expect(offlineFiles(other)).toEqual(["art/material"]);
+  expect(offlineFolders(other)).toEqual(["/work/art"]);
+  expect(offlineFolders(connection)).toEqual([]);
 });
 
 it("reviews clean actions and their revisions, then applies the confirmed subset once", async () => {
@@ -151,6 +217,8 @@ it("remembers offline folders only for reconciliation and waits for explicit rev
     await render("clean");
     expect(button("Scan").disabled).toBe(true);
     await render("reconcile");
+    expect(button("Scan").disabled).toBe(true);
+    await click("Assign unclaimed reminders to example");
     expect(button("Scan").disabled).toBe(false);
     expect(api.previewReconcile).not.toHaveBeenCalled();
     api.previewReconcile.mockResolvedValueOnce({ files: [], fingerprint: "empty" });
@@ -158,6 +226,7 @@ it("remembers offline folders only for reconciliation and waits for explicit rev
     expect(api.previewReconcile.mock.calls[0][0]).toEqual(["/work/art"]);
     expect(api.applyReconcile).not.toHaveBeenCalled();
     expect(offlineFolders("/work")).toEqual([]);
+    expect(offlineFolders(connection)).toEqual([]);
   } finally {
     localStorage.clear();
   }

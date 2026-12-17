@@ -1,4 +1,8 @@
 {
+  "offlineReview": {
+    "assign": "将未归属的提醒分配给 {{client}}",
+    "incomplete": "Perforce 未确认所有选中的文件。请重新扫描以查看剩余更改。"
+  },
   "validation": {
     "proxy": {
       "validUrl": "请输入有效的代理地址。",

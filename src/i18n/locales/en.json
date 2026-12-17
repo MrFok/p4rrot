@@ -1,4 +1,8 @@
 {
+  "offlineReview": {
+    "assign": "Assign unclaimed reminders to {{client}}",
+    "incomplete": "Perforce did not confirm all selected files. Scan again to review remaining changes."
+  },
   "validation": {
     "proxy": {
       "validUrl": "Enter a valid proxy URL.",
