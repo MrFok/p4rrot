@@ -103,6 +103,7 @@ export function P4Files({ children }: { children?: ReactNode }) {
   const [fileView, setFileView] = useState<"file" | "history">("file");
   const revealId = useRef(0);
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
+  useEffect(() => () => { ++revealId.current; }, [connection]);
 
   useEffect(() => onWorkspaceAction("checkout", () => {
     if (children || p4.busy || !selected || !selectedIsFile || selected.startsWith("//") !== (mode === "depot")) return;
@@ -111,8 +112,10 @@ export function P4Files({ children }: { children?: ReactNode }) {
 
   const setView = p4.setView;
   useEffect(() => onShowTree(({ mode, historyPath }) => {
+    const id = ++revealId.current;
     setMode(mode);
     setQuery("");
+    setReveal(historyPath ? { id, mode, path: historyPath, dir: false } : null);
     if (historyPath) {
       setSelected(historyPath);
       setSelectedIsFile(true);
@@ -121,13 +124,27 @@ export function P4Files({ children }: { children?: ReactNode }) {
     }
   }), [setView]);
 
-  function choose(path: string) { if (children) p4.setView("workspace"); setSelected(path); setSelectedIsFile(true); }
-  function chooseDirectory(path: string) { if (children) p4.setView("workspace"); setSelected(path); setSelectedIsFile(false); }
+  function cancelReveal() {
+    ++revealId.current;
+    setReveal(null);
+  }
+
+  function choose(path: string, isFile = true) {
+    cancelReveal();
+    if (children) setView("workspace");
+    setSelected(path);
+    setSelectedIsFile(isFile);
+  }
+
+  function chooseDirectory(path: string) { choose(path, false); }
 
   async function revealLocation(entry: FileTreeEntry, target: "workspace" | "depot") {
     if (!connection) return;
+    const id = ++revealId.current;
+    setReveal(null);
     try {
       const located = await p4Api.locate(connection, entry.path);
+      if (id !== revealId.current) return;
       const path = target === "depot" ? located.depot : located.local;
       if (!path) {
         toast.error(t("p4.thatPathIsNotInThisWorkspace"));
@@ -135,14 +152,12 @@ export function P4Files({ children }: { children?: ReactNode }) {
       }
       setQuery("");
       setMode(target);
-      setReveal({ id: ++revealId.current, mode: target, path, dir: entry.dir });
-      if (entry.dir) {
-        setSelected(path);
-        setSelectedIsFile(false);
-        return;
-      }
-      choose(path);
+      setReveal({ id, mode: target, path, dir: entry.dir });
+      setSelected(path);
+      setSelectedIsFile(!entry.dir);
+      if (children && !entry.dir) setView("workspace");
     } catch (caught) {
+      if (id !== revealId.current) return;
       const message = errorMessage(caught);
       if (message && message !== "Login cancelled") notifyP4Error(message);
     }
@@ -261,9 +276,9 @@ export function P4Files({ children }: { children?: ReactNode }) {
           <FileTreeFilter
             title={mode === "depot" ? t("p4.depot") : t("p4.workspace")}
             query={query}
-            onQuery={setQuery}
+            onQuery={value => { cancelReveal(); setQuery(value); }}
             placeholder={mode === "depot" ? t("p4.nameOrDepotname") : t("p4.filterFiles")}
-            leading={<TreeMode mode={mode} onMode={setMode} />}
+            leading={<TreeMode mode={mode} onMode={value => { cancelReveal(); setMode(value); }} />}
           />
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden py-1">
             {root ? (
@@ -378,7 +393,7 @@ export function P4Files({ children }: { children?: ReactNode }) {
             {selected ? (
               selectedIsFile ? fileView === "file"
                 ? <P4FileView key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
-                : <P4FileHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
+                : <P4FileHistory key={`${connectionKey}:${p4.filesEpoch}`} path={selected} />
               : <P4DirectoryHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
             ) : (
               <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">{t("p4.openAFileOrFolderToSeeItsHistory")}</div>
@@ -611,7 +626,7 @@ function useRevealTree(
   useEffect(() => {
     if (!reveal) return;
     let live = true;
-    void expandTree(async (dir) => (await load(dir)).map(presentFile), reveal.path, reveal.dir)
+    void expandTree(async (dir) => live ? (await load(dir)).map(presentFile) : [], reveal.path, reveal.dir)
       .then((result) => {
         if (!live) return;
         setEntries((current) => {
@@ -637,7 +652,8 @@ function useRevealTree(
 }
 
 function normalizeTreePath(path: string) {
-  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (path.startsWith("//")) return path.replace(/\/+$/, "");
+  return normalizeRepoPath(path).replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
 async function expandTree(

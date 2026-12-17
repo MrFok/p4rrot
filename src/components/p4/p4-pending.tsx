@@ -1,13 +1,14 @@
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { onWorkspaceAction } from "@/lib/p4-navigation";
 import { CopyItem, FileItems } from "./p4-menu-items";
+import { useHistoryCache } from "./p4-tree-cache";
 import { pendingGroups } from "@/lib/change-groups";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName } from "./p4-path-labels";
 import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { LockIcon, LockOpenIcon, HistoryIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
@@ -53,8 +54,10 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     "selectedFile", "selectedShelved", "shelveFiles", "shelveSelected", "submitChange",
     "submitShelf",
   ]);
-  const [grouped, setGrouped] = useState(false);
-  const [filter, setFilter] = useState("");
+  const cache = useHistoryCache()?.pending;
+  const [saved] = useState(() => p4.connection ? cache?.get(p4.connection) : undefined);
+  const [grouped, setGrouped] = useState(saved?.grouped ?? false);
+  const [filter, setFilter] = useState(saved?.filter ?? "");
   const groups = pendingGroups(p4.pending, filter, grouped, id => {
     const shelf = p4.pendingShelves[id];
     return shelf?.status === "ready" ? shelf.detail.files : [];
@@ -77,6 +80,11 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const [resolving, setResolving] = useState<{ change: string; path: string } | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [fileViewport, setFileViewport] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!saved || !fileViewport || !p4.connection || !cache || cache.get(p4.connection) !== saved) return;
+    cache.delete(p4.connection);
+    if (!jump && saved.scrollTop) fileViewport.scrollTo({ top: saved.scrollTop });
+  }, [cache, fileViewport, jump, p4.connection, saved]);
   const [dragKind, setDragKind] = useState<"open" | "shelf" | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragFiles = useRef<PendingDragFile[] | null>(null);
@@ -305,12 +313,25 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     window.addEventListener("pointercancel", finish, true);
   }
 
+  function selectMenuFile(file: PendingDragFile) {
+    const key = rowKey(file);
+    if (!picked.has(key)) {
+      setPicked(new Set([key]));
+      anchor.current = key;
+    }
+    chooseFile(file.change, file.path, file.shelved);
+  }
+
+  function rememberPending() {
+    if (p4.connection) cache?.set(p4.connection, { filter, grouped, scrollTop: fileViewport?.scrollTop ?? 0 });
+  }
+
   function openedMenu(entry: PendingFile, file: PendingDragFile) {
     const targets = openedSelection(groups.flatMap(group => group.changes), picked, file, entry.action);
     const canShelve = targets.some((item) => item.change !== "default");
     return (
       <ContextMenuContent className="min-w-44">
-        <FileItems path={entry.depotPath || file.path} source={{ kind: "opened", path: file.path }} />
+        <FileItems path={file.path} source={{ kind: "opened", path: file.path }} onHistory={rememberPending} />
         {file.change !== "default" && <CopyItem value={file.change} label={t("p4.copyChangelist")} />}
         <ContextMenuSeparator />
         <ContextMenuItem disabled={p4.busy} onSelect={() => void p4.lockFiles(targets, true)}><LockIcon />{t("p4.lock.action")}</ContextMenuItem>
@@ -544,13 +565,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                                 className="pl-7"
                                 onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: false })}
                                 onPointerDown={beginPointer}
-                                onContextMenu={(file) => {
-                                  const key = rowKey(file);
-                                  if (picked.has(key)) return;
-                                  setPicked(new Set([key]));
-                                  anchor.current = key;
-                                  chooseFile(file.change, file.path, false);
-                                }}
+                                onContextMenu={selectMenuFile}
                                 menu={openedMenu}
                               />
                             </div>
@@ -578,7 +593,8 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                                     picked={picked} selectedPath={selectedPath} selectedShelved={p4.selectedShelved}
                                     className="pl-12" onPointerDown={beginPointer}
                                     onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: true })}
-                                    menu={(_, file) => <ContextMenuContent><FileItems path={file.path} source={{ kind: "shelf", path: file.path, changeId: file.change }} /><ContextMenuItem disabled={p4.busy} onSelect={() => {
+                                    onContextMenu={selectMenuFile}
+                                    menu={(_, file) => <ContextMenuContent><FileItems path={file.path} source={{ kind: "shelf", path: file.path, changeId: file.change }} onHistory={rememberPending} /><ContextMenuItem disabled={p4.busy} onSelect={() => {
                                       const paths = picked.has(rowKey(file)) ? rowsInOrder().filter(row => row.shelved && row.change === change.id && picked.has(rowKey(row))).map(row => row.path) : [file.path];
                                       openRestore(change.id, paths);
                                     }}><ArchiveRestoreIcon />{t("p4.unshelve")}</ContextMenuItem></ContextMenuContent>}

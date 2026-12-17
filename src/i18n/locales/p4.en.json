@@ -544,6 +544,7 @@
     "empty": "Empty file"
   },
   "history": {
+    "empty": "No submitted revisions for this file.",
     "revisions": "File revisions",
     "loadMore": "Load older revisions",
     "openChange": "View changelist",

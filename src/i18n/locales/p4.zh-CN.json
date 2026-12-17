@@ -544,6 +544,7 @@
     "empty": "空文件"
   },
   "history": {
+    "empty": "此文件没有已提交的版本。",
     "revisions": "文件修订",
     "loadMore": "加载更早的修订",
     "openChange": "查看变更列表",

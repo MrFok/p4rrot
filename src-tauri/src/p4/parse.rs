@@ -17,6 +17,14 @@ pub(super) const MAX_DIFF_LINES: usize = 4000;
 pub type ZtagRecord = BTreeMap<String, String>;
 
 pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
+    parse_records(text, false)
+}
+
+pub(super) fn parse_history_ztag(text: &str) -> Vec<ZtagRecord> {
+    parse_records(text, true)
+}
+
+fn parse_records(text: &str, preserve_descriptions: bool) -> Vec<ZtagRecord> {
     let mut records = Vec::new();
     let mut current = ZtagRecord::new();
     let mut last_key: Option<String> = None;
@@ -43,15 +51,17 @@ pub fn parse_ztag(text: &str) -> Vec<ZtagRecord> {
             last_key = Some(key.to_string());
             continue;
         }
-        if line.is_empty() {
-            continue;
-        }
         if let Some(key) = &last_key {
+            let description = preserve_descriptions
+                && (key == "desc" || matches!(split_index(key), Some(("desc", _))));
+            if line.is_empty() && !description {
+                continue;
+            }
             if let Some(existing) = current.get_mut(key) {
                 if !existing.is_empty() {
                     existing.push('\n');
                 }
-                existing.push_str(line.trim());
+                existing.push_str(if description { line } else { line.trim() });
             }
         }
     }

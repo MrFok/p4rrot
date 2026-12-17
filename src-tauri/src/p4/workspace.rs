@@ -36,11 +36,12 @@ use crate::diff::FileDiff;
 use crate::error::{AppError, AppResult};
 use crate::fsutil::{existing_dir, strip_verbatim_prefix};
 use crate::p4::cli::{self, P4Env};
+use crate::p4::operations::missing_depot_file;
 use crate::p4::parse::{
     blank_change_spec, classic_client_spec, created_change_id, file_type_is_binary, indexed_groups,
-    known_p4_value, normalize_charset, parse_p4_set, parse_p4config, parse_ztag, path_is_within,
-    read_description, set_description, set_spec_field, spec_field, valid_client_name,
-    valid_depot_path, ZtagRecord,
+    known_p4_value, normalize_charset, parse_history_ztag, parse_p4_set, parse_p4config,
+    parse_ztag, path_is_within, read_description, set_description, set_spec_field, spec_field,
+    valid_client_name, valid_depot_path, ZtagRecord,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -353,7 +354,7 @@ pub fn submitted(
         "submitted".into(),
         "-m".into(),
         limit.to_string(),
-        "-L".into(),
+        "-l".into(),
     ];
     if let Some(user) = &user {
         args.push("-u".into());
@@ -374,7 +375,7 @@ pub fn submitted(
 
 fn change_page(stdout: &str, limit: usize) -> P4ChangePage {
     let mut changes = Vec::new();
-    for record in parse_ztag(stdout) {
+    for record in parse_history_ztag(stdout) {
         changes.push(change_from_record(&record, Vec::new(), false));
     }
     let has_more = changes.len() >= limit;
@@ -438,7 +439,7 @@ fn path_history_with(
             "submitted".into(),
             "-m".into(),
             limit.to_string(),
-            "-L".into(),
+            "-l".into(),
         ];
         for (flag, value) in [("-u", &user), ("-c", &client)] {
             if let Some(value) = value {
@@ -578,7 +579,7 @@ fn exact_submitted(
         "submitted".into(),
         "-m".into(),
         "1".into(),
-        "-L".into(),
+        "-l".into(),
     ];
     if let Some(user) = &user {
         args.push("-u".into());
@@ -590,7 +591,7 @@ fn exact_submitted(
     }
     args.push(format!("@{id},{id}"));
     let stdout = run_owned(&env, &args, None)?;
-    Ok(parse_ztag(&stdout)
+    Ok(parse_history_ztag(&stdout)
         .into_iter()
         .map(|record| change_from_record(&record, Vec::new(), false))
         .find(|change| change.id == id.to_string()))
@@ -603,7 +604,10 @@ pub fn describe(connection: &P4Connection, change_id: &str) -> AppResult<P4Descr
     // before the list can paint, which stalls large submits. Each file's diff
     // is loaded on its own when that file is selected.
     let meta = run_ok(&env, &["-ztag", "describe", "-s", &id], None)?;
-    let record = parse_ztag(&meta).into_iter().next().unwrap_or_default();
+    let record = parse_history_ztag(&meta)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
     let files = files_from_groups(connection, &indexed_groups(&record), false);
     Ok(P4Describe {
         change: change_from_record(&record, files, false),
@@ -733,17 +737,20 @@ pub fn filelog(
             "Choose one depot file without wildcards or revision suffixes.",
         ));
     }
-    let stdout = run_ok(
+    let stdout = match run_ok(
         &env,
         &["-ztag", "filelog", "-m", "51", "-l", "-t", &spec],
         None,
-    )?;
+    ) {
+        Err(error) if cursor.is_none() && missing_depot_file(&error.to_string()) => String::new(),
+        result => result?,
+    };
     Ok(revision_page(&stdout))
 }
 
 fn revision_page(stdout: &str) -> P4RevisionPage {
     let mut revisions = Vec::new();
-    for record in parse_ztag(stdout) {
+    for record in parse_history_ztag(stdout) {
         let depot_path = field(&record, "depotFile");
         if depot_path.is_empty() {
             continue;
@@ -2444,10 +2451,15 @@ mod tests {
             let page = path_history_with(&connection, "//", &request, |_, args| {
                 assert_eq!(args.last().unwrap(), expected);
                 assert!(args.windows(2).any(|pair| pair == ["-m", "50"]));
-                Ok("... change 42\n... desc Update shared files\n".into())
+                assert!(args.iter().any(|arg| arg == "-l"));
+                Ok("... change 42\n... desc Update shared files\n\n  Keep spacing\n".into())
             })
             .unwrap();
             assert_eq!(page.changes[0].id, "42");
+            assert_eq!(
+                page.changes[0].description,
+                "Update shared files\n\n  Keep spacing"
+            );
         }
     }
 
@@ -2507,10 +2519,11 @@ mod tests {
 
     #[test]
     fn final_history_page_keeps_full_descriptions_and_stops_paging() {
-        let page = super::revision_page("... depotFile //depot/file.txt\n... rev0 2\n... desc0 A complete description\n... user0 alice\n... rev1 1\n");
+        let page = super::revision_page("... depotFile //depot/file.txt\n... rev0 2\n... desc0 Summary\r\n\r\n  Details\r\n... user0 alice\n... rev1 1\n... desc1 Older\n");
         assert_eq!(page.revisions.len(), 2);
         assert!(page.next.is_none());
-        assert_eq!(page.revisions[0].description, "A complete description");
+        assert_eq!(page.revisions[0].description, "Summary\n\n  Details");
+        assert_eq!(page.revisions[1].description, "Older");
     }
 
     use super::browse::{fold_path, path_is_unchanged};
