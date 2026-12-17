@@ -8,7 +8,7 @@ import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
 import type { PendingShelf } from "@/state/p4-session";
 
-export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggle, onUnshelve, onDelete, onStream, children }: {
+export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggle, onUnshelve, onDelete, onDeleteStream, onStream, children }: {
   id: string;
   exists: boolean;
   shelf?: PendingShelf;
@@ -18,6 +18,7 @@ export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggl
   onToggle: () => void;
   onUnshelve: () => void;
   onDelete: () => void;
+  onDeleteStream?: () => void;
   onStream: (path: string) => void;
   children: ReactNode;
 }) {
@@ -58,7 +59,7 @@ export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggl
             <P4StreamName path={stream.path} />
           </button>
         </ContextMenuTrigger>
-        <ContextMenuContent><ContextMenuItem variant="destructive" disabled={busy} onClick={onDelete}><Trash2Icon />{t("p4.delete")}</ContextMenuItem></ContextMenuContent>
+        <ContextMenuContent><ContextMenuItem variant="destructive" disabled={busy || !onDeleteStream} onClick={onDeleteStream}><Trash2Icon />{t("p4.delete")}</ContextMenuItem></ContextMenuContent>
       </ContextMenu> : null}
       {open && detail ? children : null}
     </div>

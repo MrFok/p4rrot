@@ -19,7 +19,7 @@ import { useP4 } from "@/state/p4-context";
 import type { P4RevisionMode, P4RevisionPath } from "@/types/p4";
 
 type RevisionKind = Exclude<P4RevisionMode, "latest" | "beforeChangelist">;
-export type P4RevisionTarget = { path: string; recursive: boolean; label?: string; revision?: string } | { changeId: string; revision?: string };
+export type P4RevisionTarget = { path: string; recursive: boolean; label?: string; revision?: string; changelist?: string } | { changeId: string; revision?: string };
 
 export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTarget; onClose: () => void }) {
   useTranslation();
@@ -34,9 +34,10 @@ export function P4GetRevisionDialog({ target, onClose }: { target: P4RevisionTar
   const [scopeLoading, setScopeLoading] = useState(Boolean(changeId));
   const [scopeError, setScopeError] = useState<string|null>(null);
   const [scopeAttempt, setScopeAttempt] = useState(0);
-  const [latest, setLatest] = useState(!changeId && !label && !target.revision);
-  const [kind, setKind] = useState<RevisionKind>(label ? "label" : changeId ? "changelist" : "revision");
-  const [value, setValue] = useState(label ?? target.revision ?? changeId ?? "");
+  const changelist = "changelist" in target ? target.changelist : undefined;
+  const [latest, setLatest] = useState(!changelist && !changeId && !label && !target.revision);
+  const [kind, setKind] = useState<RevisionKind>(changelist ? "changelist" : label ? "label" : changeId ? "changelist" : "revision");
+  const [value, setValue] = useState(changelist ?? label ?? target.revision ?? changeId ?? "");
   const [before, setBefore] = useState(false);
   const [force, setForce] = useState(false);
   const [safe, setSafe] = useState(false);

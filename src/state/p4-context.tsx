@@ -1152,7 +1152,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   );
 
   const shelveFiles = useCallback(
-    async (files: { change: string; path: string }[]) => {
+    async (files: { change: string; path: string }[], confirmed: readonly string[] = []) => {
       const current = sessionRef.current;
       const numbered = files.filter((file) => file.change !== "default");
       if (!current || numbered.length === 0) return false;
@@ -1162,7 +1162,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       try {
         await guard(current.connection, async () => {
           for (const [change, paths] of groupPaths(numbered)) {
-            await p4Api.shelve(current.connection, change, paths);
+            await p4Api.shelve(current.connection, change, paths, confirmed.includes(change));
           }
         });
         const skipped = files.length - numbered.length;
@@ -1180,16 +1180,17 @@ export function P4Provider({ children }: { children: ReactNode }) {
     [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, report],
   );
 
-  const shelveSelected = useCallback(async () => {
+  const shelveSelected = useCallback(async (changeId?: string, force = false) => {
     const current = sessionRef.current;
     if (!current) return;
+    const change = changeId ?? current.selectedChange;
     const release = lockMutation(current, t("p4.shelving"));
     if (!release) return;
-    const id = beginActivity(t("p4.shelving"), current.selectedChange);
+    const id = beginActivity(t("p4.shelving"), change);
     try {
-      await guard(current.connection, () => p4Api.shelve(current.connection, current.selectedChange));
+      await guard(current.connection, () => p4Api.shelve(current.connection, change, undefined, force));
       toast.success(t("p4.shelved"));
-      await refreshAfterMutation(current, current.selectedChange);
+      await refreshAfterMutation(current, change);
     } catch (caught) {
       report(caught);
     } finally {

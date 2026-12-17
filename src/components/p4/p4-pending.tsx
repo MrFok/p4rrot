@@ -52,6 +52,8 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
   ]);
   const [grouped, setGrouped] = useState(false);
   const groups = grouped ? groupByIssue(p4.pending) : [{ key: null, changes: p4.pending }];
+  const [removeStream, setRemoveStream] = useState<string | null>(null);
+  const [overwrite, setOverwrite] = useState<{ ids: string[]; run: () => void; connection: typeof p4.connection } | null>(null);
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [creating, setCreating] = useState(false);
@@ -121,6 +123,11 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
   }
 
   function toggleChange(id: string) {
+    if (openChanges.has(id)) {
+      const remaining = collapseSelection(id, picked, anchor.current);
+      setPicked(remaining.picked);
+      anchor.current = remaining.anchor;
+    }
     setExpanded((current) => {
       const next = new Set(current ?? openChanges);
       if (next.has(id)) next.delete(id);
@@ -304,7 +311,9 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
           <ContextMenuItem
             disabled={p4.busy}
             onClick={() => {
-              void shelveOpened(targets);
+              const ids = existingShelves(p4.pending, targets);
+              if (ids.length) setOverwrite({ ids, connection: p4.connection, run: () => void shelveOpened(targets, ids) });
+              else void shelveOpened(targets);
             }}
           >
             <ArchiveIcon />{t("p4.shelve")}</ContextMenuItem>
@@ -313,8 +322,9 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
     );
   }
 
-  async function shelveOpened(files: { change: string; path: string }[]) {
-    const ok = await p4.shelveFiles(files);
+  async function shelveOpened(files: { change: string; path: string }[], confirmed: string[] = []) {
+    const shelve: (files: { change: string; path: string }[], ids: string[]) => Promise<boolean> = p4.shelveFiles;
+    const ok = await shelve(files, confirmed);
     if (!ok) return;
     setShelvedOpen((current) => {
       const next = new Set(current);
@@ -415,7 +425,9 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
                               disabled={p4.busy || change.id === "default" || changeOpened.length === 0 && !change.stream}
                               onClick={() => {
                                 p4.selectChange(change.id);
-                                void p4.shelveSelected();
+                                const shelve: (id: string, force: boolean) => Promise<void> = p4.shelveSelected;
+                                if (change.shelved) setOverwrite({ ids: [change.id], connection: p4.connection, run: () => void shelve(change.id, true) });
+                                else void shelve(change.id, false);
                               }}
                             >
                               <ArchiveIcon />{t("p4.shelve")}</ContextMenuItem>
@@ -510,6 +522,8 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
                                   onToggle={() => { if (!didDrag.current) toggleShelved(change.id); }}
                                   onUnshelve={() => openRestore(change.id)}
                                   onDelete={() => { p4.selectChange(change.id); setDeletingShelf(true); }}
+                                  onDeleteStream={shelf?.status === "ready" && shelf.detail.shelvedStream && shelf.detail.shelvedStream.path === p4.connection?.stream
+                                    ? () => setRemoveStream(change.id) : undefined}
                                   onStream={path => setStreamDiff({kind: "shelf", path, change: change.id})}
                                 >
                                   <PendingFiles
@@ -554,6 +568,22 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
       {restoring && <PendingRestoreShelfDialog key={restoring.id} id={restoring.id} cached={restoring.detail}
         initialTarget="default" initialFiles={restoring.files} onClose={() => setRestore(null)} />}
       {resolvingPath ? <P4Resolve key={resolvingPath} path={resolvingPath} onClose={closeResolution} /> : null}
+      {removeStream && <P4StreamWorkDialog removeShelf={removeStream} onClose={() => setRemoveStream(null)} />}
+      {overwrite && overwrite.connection === p4.connection && <Dialog open onOpenChange={open => !open && setOverwrite(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("p4.shelve")}</DialogTitle>
+            <DialogDescription>{t("p4.overwriteShelfWarning", { ids: overwrite.ids.join(", ") })}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setOverwrite(null)}>{t("common.cancel")}</Button>
+            <Button variant="destructive" disabled={p4.busy} onClick={() => {
+              setOverwrite(null);
+              overwrite.run();
+            }}>{t("p4.shelve")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
       {streamWorkOpen ? <P4StreamWorkDialog onClose={() => setStreamWorkOpen(false)} /> : null}
       {streamDiff ? <P4StreamDiffDialog target={streamDiff} onClose={() => setStreamDiff(null)} /> : null}
 
@@ -654,6 +684,19 @@ function acceptsDrop(files: PendingDragFile[] | null, targetChange: string, shel
   if (shelf && shelved && files.every((file) => file.change === targetChange)) return false;
   if (!shelf && !shelved && files.every((file) => file.change === targetChange)) return false;
   return true;
+}
+
+export function collapseSelection(id: string, picked: Set<string>, anchor: string | null) {
+  const belongs = (key: string) => key.startsWith(id + "\n");
+  return {
+    picked: new Set([...picked].filter(key => !belongs(key))),
+    anchor: anchor && belongs(anchor) ? null : anchor,
+  };
+}
+
+export function existingShelves(changes: Pick<P4Changelist, "id" | "shelved">[], files: { change: string }[]) {
+  const selected = new Set(files.map(file => file.change));
+  return changes.filter(change => change.shelved && change.id !== "default" && selected.has(change.id)).map(change => change.id);
 }
 
 function NewChangeDialog({
