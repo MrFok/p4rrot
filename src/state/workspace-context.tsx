@@ -1,3 +1,4 @@
+import { CodeFontContext } from "@/lib/code-font";
 import { forgetOfflineHistory } from "@/lib/p4-offline-history";
 import { workspaceApi } from "@/lib/workspace";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -277,7 +278,7 @@ function WorkspaceStateProvider({ children }: { children: ReactNode }) {
   const state = useWorkspaceState();
   const [store] = useState(() => createStore(state));
   useLayoutEffect(() => { store.set(state); }, [store, state]);
-  return <WorkspaceContext.Provider value={store}>{children}</WorkspaceContext.Provider>;
+  return <WorkspaceContext.Provider value={store}><CodeFontContext.Provider value={state.prefs}>{children}</CodeFontContext.Provider></WorkspaceContext.Provider>;
 }
 
 export function useWorkspaceSelect<T>(select: (state: WorkspaceState) => T, equal?: (a: T, b: T) => boolean) {

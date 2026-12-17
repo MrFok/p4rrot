@@ -72,3 +72,20 @@ it("saves the selected Perforce executable", async () => {
     p4Path: "/custom/p4",
   }));
 });
+
+it("previews, saves and resets code fonts", async () => {
+  actions.update.mockImplementation(async value => value);
+  await render();
+  await act(async () => resolve(data()));
+  async function choose(id: string, label: string) {
+    await act(async () => { document.getElementById(id)!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === label)!.click());
+  }
+  await choose("code-font-family", "Consolas");
+  await choose("code-font-size", "18px");
+  expect(document.querySelector("code")!.style.fontFamily).toContain("Consolas");
+  expect(document.querySelector("code")!.style.fontSize).toBe("18px");
+  expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ codeFontFamily: "Consolas", codeFontSize: 18 }));
+  await click("Reset");
+  expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ codeFontFamily: "", codeFontSize: 12 }));
+});

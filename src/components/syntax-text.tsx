@@ -29,7 +29,7 @@ export function SyntaxTextarea({ path, value, className, inputClassName, ref, on
   }
   useLayoutEffect(sync, [value]);
   return <div className={cn("relative overflow-hidden", className)}>
-    <pre ref={paint} aria-hidden className={cn("pointer-events-none absolute inset-0 m-0 overflow-hidden border-0 bg-transparent whitespace-pre", inputClassName)}>
+    <pre style={props.style} ref={paint} aria-hidden className={cn("pointer-events-none absolute inset-0 m-0 overflow-hidden border-0 bg-transparent whitespace-pre", inputClassName)}>
       <SyntaxText text={value + (value.endsWith("\n") ? " " : "")} path={path} />
     </pre>
     <textarea {...props} value={value} ref={(node) => {

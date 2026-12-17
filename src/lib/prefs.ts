@@ -24,6 +24,8 @@ export const DEFAULT_PANEL_LAYOUTS: PanelLayouts = {
 };
 
 export const defaultPrefs: AppPrefs = {
+  codeFontFamily: "",
+  codeFontSize: 12,
   language: "system",
   httpProxy: { mode: "system", url: "" },
   gitAvatarProvider: "auto",
@@ -203,8 +205,16 @@ function normalizeCharset(value: unknown): string {
     : "";
 }
 
+export function normalizeCodeFontFamily(value: unknown) {
+  const family = typeof value === "string" ? value.trim() : "";
+  return /^[\p{L}\p{N} ._-]*$/u.test(family) ? Array.from(family).slice(0, 100).join("") : "";
+}
+
 export function normalizePrefs(prefs: Partial<AppPrefs> | null | undefined): AppPrefs {
   return {
+    codeFontFamily: normalizeCodeFontFamily(prefs?.codeFontFamily),
+    codeFontSize: typeof prefs?.codeFontSize === "number" && Number.isFinite(prefs.codeFontSize)
+      ? Math.round(Math.max(11, Math.min(18, prefs.codeFontSize))) : defaultPrefs.codeFontSize,
     language: normalizeLanguage(prefs?.language),
     httpProxy: normalizeHttpProxy(prefs?.httpProxy),
     gitAvatarProvider: prefs?.gitAvatarProvider === "builtin" || prefs?.gitAvatarProvider === "github" || prefs?.gitAvatarProvider === "gitlab" ? prefs.gitAvatarProvider : "auto",

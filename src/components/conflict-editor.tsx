@@ -1,3 +1,4 @@
+import { useCodeFont } from "@/lib/code-font";
 import { SyntaxText, SyntaxTextarea } from "@/components/syntax-text";
 import { DiffSearchBar, DiffSearchButton, DiffSearchScope, DiffSearchSelection } from "@/components/diff-search";
 import { formatNumber, t, useTranslation } from "@/i18n";
@@ -63,6 +64,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
   const [whole, setWhole] = useState(false);
   const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
   const split = prefs.diffSplit;
+  const { style } = useCodeFont();
   const editor = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -234,8 +236,8 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
       <DiffSearchSelection editor={editor} text={text} />
       {error ? <p role="alert" className="shrink-0 px-3 py-2 text-xs text-destructive">{error}</p> : null}
       {whole ? <div className={cn("grid min-h-0 flex-1", split && "grid-cols-2")}>
-        {split ? <section className="flex min-h-0 min-w-0 flex-col border-r"><MarkerLine>{t("git-files.beforeEdits")}</MarkerLine><pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-5 [tab-size:4]"><SyntaxText path={path} text={initialText.replace(/\r\n/g, "\n")} /></pre></section> : null}
-        <section className="flex min-h-0 min-w-0 flex-col"><MarkerLine>{t("git-files.mergedResult")}</MarkerLine><SyntaxTextarea path={path} ref={editor} aria-label={t("git-files.mergedResult")} value={text} disabled={blocked} onChange={(event) => edit(event.target.value)} spellCheck={false} wrap="off" className="min-h-0 flex-1" inputClassName="h-full w-full resize-none p-3 font-mono text-xs leading-5 outline-none [tab-size:4]" /></section>
+        {split ? <section className="flex min-h-0 min-w-0 flex-col border-r"><MarkerLine>{t("git-files.beforeEdits")}</MarkerLine><pre style={style} className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-5 [tab-size:4]"><SyntaxText path={path} text={initialText.replace(/\r\n/g, "\n")} /></pre></section> : null}
+        <section className="flex min-h-0 min-w-0 flex-col"><MarkerLine>{t("git-files.mergedResult")}</MarkerLine><SyntaxTextarea style={style} path={path} ref={editor} aria-label={t("git-files.mergedResult")} value={text} disabled={blocked} onChange={(event) => edit(event.target.value)} spellCheck={false} wrap="off" className="min-h-0 flex-1" inputClassName="h-full w-full resize-none p-3 font-mono text-xs leading-5 outline-none [tab-size:4]" /></section>
       </div> : <div className="min-h-0 flex-1 overflow-auto">
         <div className="min-w-0 py-2">
           {segments.map((segment) =>

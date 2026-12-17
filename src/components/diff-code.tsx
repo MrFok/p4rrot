@@ -8,12 +8,11 @@ import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow 
 import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan, type TokenRange } from "@/lib/diff-text";
 import { searchSpans, type TextMatch } from "@/lib/text-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
+import { useCodeFont } from "@/lib/code-font";
 import { cn } from "@/lib/utils";
 import type { DiffLine, FileDiff } from "@/types/diff";
 import type { LineAction, LineRef } from "@/types/git";
 
-const DIFF_ROW_HEIGHT = 20;
-const DIFF_GUTTER = "5.25rem";
 const NO_PICKS: ReadonlySet<number> = new Set();
 
 type Highlighter = (lines: { kind: string; text: string }[], language: string) => TokenRange[][] | null;
@@ -63,6 +62,7 @@ export const DiffCode = memo(function DiffCode({
 }) {
   const { t, i18n } = useTranslation();
   const formatNumber = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? "en").format(value);
+  const { style, rowHeight } = useCodeFont();
   const search = useDiffSearch();
   const lineSpans = useMemo(() => diffLineSpans(diff.lines), [diff]);
   const syntax = useSyntaxRanges(diff, lineSpans);
@@ -78,27 +78,32 @@ export const DiffCode = memo(function DiffCode({
   const pairs = useMemo(() => (split ? splitRows(diff.lines) : null), [diff, split]);
   const [paneWidth, setPaneWidth] = useState(0);
   const [ch, setCh] = useState(7.2);
+  const digits = useMemo(() => String(diff.lines.reduce(
+    (max, line) => Math.max(max, line.oldLineno ?? 0, line.newLineno ?? 0), 0,
+  )).length, [diff]);
+  const numberWidth = `max(3rem, ${digits}ch + 0.5rem)`;
+  const preStyle = { ...style, "--number-width": numberWidth };
   const charsPerSide = useMemo(() => {
     if (!split || paneWidth <= 0) return 0;
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const side = (paneWidth - 16) / 2 - 4.25 * rem;
+    const side = (paneWidth - rem) / 2 - 1.25 * rem - Math.max(3 * rem, digits * ch + rem / 2);
     // One column short, so a rounding miss makes the row taller instead of overlapping the next one.
     return Math.max(1, Math.floor(side / ch) - 1);
-  }, [ch, paneWidth, split]);
+  }, [ch, digits, paneWidth, split]);
   const splitHeights = useMemo(() => {
     if (!pairs) return null;
     return pairs.map((row) => {
-      if (row.kind === "hunk" || charsPerSide <= 0) return DIFF_ROW_HEIGHT;
+      if (row.kind === "hunk" || charsPerSide <= 0) return rowHeight;
       const wraps = (index: number | null) => {
         if (index === null) return 1;
         return Math.max(1, Math.ceil(textColumns(diff.lines[index].content) / charsPerSide));
       };
-      return Math.max(wraps(row.left), wraps(row.right)) * DIFF_ROW_HEIGHT;
+      return Math.max(wraps(row.left), wraps(row.right)) * rowHeight;
     });
-  }, [charsPerSide, diff, pairs]);
+  }, [charsPerSide, diff, pairs, rowHeight]);
   const rows = useWindowedRows(
     splitHeights ?? (pairs ? pairs.length : diff.lines.length),
-    splitHeights ? 8 : DIFF_ROW_HEIGHT,
+    splitHeights ? 8 : rowHeight,
   );
   const searchOffsets = useMemo(() => {
     if (!splitHeights) return null;
@@ -111,7 +116,7 @@ export const DiffCode = memo(function DiffCode({
 
   useLayoutEffect(() => {
     pendingJump.current = matchId === undefined ? null : "requested";
-  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split]);
+  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split, rowHeight, searchOffsets]);
 
   // A distant match takes two renders: scroll to its virtual row, then align the mark once it mounts.
   useLayoutEffect(() => {
@@ -124,7 +129,7 @@ export const DiffCode = memo(function DiffCode({
       const index = pairs ? pairs.findIndex(row => row.kind === "hunk" ? row.index === matchLine : row.left === matchLine || row.right === matchLine) : matchLine;
       if (index < 0) return;
       pendingJump.current = "waitingForRow";
-      const top = searchOffsets?.[index] ?? index * DIFF_ROW_HEIGHT;
+      const top = searchOffsets?.[index] ?? index * rowHeight;
       viewport.scrollTo({ top: Math.max(0, top - viewport.clientHeight / 2) });
     }
   });
@@ -159,13 +164,13 @@ export const DiffCode = memo(function DiffCode({
       if (!context) return;
       context.font = getComputedStyle(pre).font;
       const measured = context.measureText("0").width;
-      if (measured > 0) setCh((current) => (Math.abs(current - measured) < 0.05 ? current : measured));
+      if (measured > 0) setCh((current) => (current === measured ? current : measured));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [rows.viewport, split]);
+  }, [rows.viewport, split, style.fontFamily, style.fontSize]);
 
   function setPicked(set: ReadonlySet<number>, nextAnchor: number | null) {
     setPicks({ diff, set, anchor: nextAnchor });
@@ -284,12 +289,12 @@ export const DiffCode = memo(function DiffCode({
       <div
         key={index}
         className={cn(
-          "grid h-5 grid-cols-[3rem_1.25rem_minmax(0,1fr)] px-2",
+          "grid h-[1lh] grid-cols-[var(--number-width)_1.25rem_minmax(0,1fr)] px-2",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
         )}
       >
-        <span className={cn("col-span-2 grid grid-cols-[3rem_1.25rem]", gutterClass(index))} {...gutterProps(index)}>
+        <span className={cn("col-span-2 grid grid-cols-[var(--number-width)_1.25rem]", gutterClass(index))} {...gutterProps(index)}>
           <span className="pr-2 text-right text-muted-foreground/70 tabular-nums">
             {line.kind === "hunk" ? "" : (line.newLineno ?? line.oldLineno ?? "")}
           </span>
@@ -309,20 +314,20 @@ export const DiffCode = memo(function DiffCode({
 
   function splitSide(index: number | null, side: "left" | "right") {
     if (index === null) {
-      return <span className={cn("h-full min-h-5 bg-muted/30", side === "right" && "border-l border-border")} />;
+      return <span className={cn("h-full min-h-[1lh] bg-muted/30", side === "right" && "border-l border-border")} />;
     }
     const line = diff.lines[index];
     return (
       <span
         className={cn(
-          "grid h-full min-h-5 min-w-0 grid-cols-[3rem_1.25rem_minmax(0,1fr)] items-start",
+          "grid h-full min-h-[1lh] min-w-0 grid-cols-[var(--number-width)_1.25rem_minmax(0,1fr)] items-start",
           rowTone(line, highlighted),
           picked.has(index) && "shadow-[inset_3px_0_0_var(--diff-hunk)]",
           side === "right" && "border-l border-border",
         )}
       >
         <span
-          className={cn("col-span-2 grid grid-cols-[3rem_1.25rem] self-start", gutterClass(index))}
+          className={cn("col-span-2 grid grid-cols-[var(--number-width)_1.25rem] self-start", gutterClass(index))}
           {...gutterProps(index)}
         >
           <span className="pr-2 text-right text-muted-foreground/70 tabular-nums">
@@ -338,8 +343,8 @@ export const DiffCode = memo(function DiffCode({
   function splitRow(row: SplitRow, key: number) {
     if (row.kind === "hunk") {
       return (
-        <div key={key} className="flex h-5 items-center bg-muted/50 px-2 text-diff-hunk">
-          <span className="w-[4.25rem] shrink-0" />
+        <div key={key} className="flex h-[1lh] items-center bg-muted/50 px-2 text-diff-hunk">
+          <span className="w-[calc(var(--number-width)+1.25rem)] shrink-0" />
           <span className="min-w-0 flex-1 truncate">{hunkLabel(diff.lines[row.index].content)}</span>
           {hunkActions(row.index)}
         </div>
@@ -348,7 +353,7 @@ export const DiffCode = memo(function DiffCode({
     return (
       <div
         key={key}
-        className="grid min-h-5 w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] px-2"
+        className="grid min-h-[1lh] w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)] px-2"
         style={splitHeights ? { height: splitHeights[key] } : undefined}
       >
         {splitSide(row.left, "left")}
@@ -379,8 +384,8 @@ export const DiffCode = memo(function DiffCode({
       ) : null}
       <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef} viewportClassName="[overflow-anchor:none]">
         <pre
-          className={cn("font-mono text-[12px] leading-5 [tab-size:4]", pairs && "w-full")}
-          style={pairs ? undefined : { minWidth: `calc(${DIFF_GUTTER} + ${widest}ch)` }}
+          className={cn("[tab-size:4]", pairs && "w-full")}
+          style={{ ...preStyle, minWidth: pairs ? undefined : `calc(${numberWidth} + 2.25rem + ${widest}ch)` }}
         >
           <div className="transition-none" style={{ height: rows.before }} />
           {pairs
