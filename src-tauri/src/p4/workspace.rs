@@ -95,6 +95,25 @@ pub struct P4Connection {
     pub server: String,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct P4StatusFlags {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub conflict: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub other_open: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub other_lock: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub our_lock: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4File {
@@ -108,6 +127,8 @@ pub struct P4File {
     pub status: String,
     /// Sentence shown in the file tooltip.
     pub detail: String,
+    #[serde(flatten)]
+    pub flags: P4StatusFlags,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,6 +224,8 @@ pub struct P4DirEntry {
     pub status: String,
     /// Sentence shown when the file icon is hovered.
     pub detail: String,
+    #[serde(flatten)]
+    pub flags: P4StatusFlags,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +234,8 @@ pub struct P4EntryStatus {
     pub path: String,
     pub status: String,
     pub detail: String,
+    #[serde(flatten)]
+    pub flags: P4StatusFlags,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1766,6 +1791,7 @@ fn file_from_opened(connection: &P4Connection, record: &ZtagRecord) -> P4File {
         binary: file_type_is_binary(&field(record, "type")),
         status: String::new(),
         detail: String::new(),
+        flags: P4StatusFlags::default(),
     }
 }
 
@@ -1794,6 +1820,7 @@ pub(super) fn files_from_groups(
                 binary: file_type_is_binary(&field(group, "type")),
                 status: String::new(),
                 detail: String::new(),
+                flags: P4StatusFlags::default(),
             })
         })
         .collect()
@@ -3298,6 +3325,7 @@ mod pending_action_tests {
             binary: false,
             status: String::new(),
             detail: String::new(),
+            flags: P4StatusFlags::default(),
         });
         assert!(validate_shelf_submission(&connection, &change).is_ok());
         change.files[0].shelved = false;

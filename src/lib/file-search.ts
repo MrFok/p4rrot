@@ -1,6 +1,7 @@
 import type { GitFileKind } from "@/types/git";
+import type { P4StatusFlags } from "@/types/p4";
 
-export interface SearchNode {
+export interface SearchNode extends P4StatusFlags {
   kind?: GitFileKind;
   relative: string;
   dir: boolean;

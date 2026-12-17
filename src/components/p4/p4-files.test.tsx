@@ -349,3 +349,18 @@ it("requires confirmation for the recursive path and cancels without deleting", 
   await mark("/workspace/output.tmp");
   expect(actions.fileAction).toHaveBeenLastCalledWith("delete", ["/workspace/output.tmp"]);
 });
+
+it("forwards structured other-open and other-lock flags into the file tree", async () => {
+  actions.listDir.mockResolvedValue([entry("open.txt"), entry("locked.txt")]);
+  actions.status.mockResolvedValue([
+    { path: "/workspace/open.txt", status: "other", detail: "Opened by alice", otherOpen: true },
+    { path: "/workspace/locked.txt", status: "other", detail: "Locked by bob", otherLock: true },
+  ]);
+  await render();
+  const openRow = rows("/workspace/open.txt")[0];
+  const lockedRow = rows("/workspace/locked.txt")[0];
+  expect(openRow.querySelector('[aria-label="Opened by another user"]')).not.toBeNull();
+  expect(openRow.querySelector('[aria-label="Locked by another user"]')).toBeNull();
+  expect(lockedRow.querySelector('[aria-label="Locked by another user"]')).not.toBeNull();
+  expect(lockedRow.querySelector('[aria-label="Opened by another user"]')).toBeNull();
+});

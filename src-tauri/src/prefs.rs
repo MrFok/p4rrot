@@ -25,6 +25,18 @@ pub struct PanelLayouts {
     pub files: HashMap<String, f64>,
     #[serde(default)]
     pub file_history: HashMap<String, f64>,
+    #[serde(default)]
+    pub p4_files: HashMap<String, f64>,
+    #[serde(default)]
+    pub p4_submitted: HashMap<String, f64>,
+    #[serde(default)]
+    pub p4_submitted_details: HashMap<String, f64>,
+    #[serde(default)]
+    pub p4_file_history: HashMap<String, f64>,
+    #[serde(default)]
+    pub p4_pending: HashMap<String, f64>,
+    #[serde(default)]
+    pub p4_shelves: HashMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -319,5 +331,43 @@ mod tests {
         let prefs: AppPrefs = serde_json::from_str(r#"{"language":"zh-CN"}"#).unwrap();
         assert_eq!(prefs.language, LanguagePreference::SimplifiedChinese);
         assert_eq!(serde_json::to_value(prefs).unwrap()["language"], "zh-CN");
+    }
+
+    #[test]
+    fn p4_panel_layouts_round_trip_and_default_when_omitted() {
+        let omitted: AppPrefs = serde_json::from_str(r#"{"panelLayouts":{}}"#).unwrap();
+        assert!(omitted.panel_layouts.p4_files.is_empty());
+        assert!(omitted.panel_layouts.p4_submitted.is_empty());
+        assert!(omitted.panel_layouts.p4_submitted_details.is_empty());
+        assert!(omitted.panel_layouts.p4_file_history.is_empty());
+        assert!(omitted.panel_layouts.p4_pending.is_empty());
+        assert!(omitted.panel_layouts.p4_shelves.is_empty());
+
+        let mut layouts = PanelLayouts::default();
+        layouts.p4_files.insert("p4-tree".into(), 25.0);
+        layouts
+            .p4_submitted
+            .insert("p4-submitted-list".into(), 45.0);
+        layouts
+            .p4_submitted_details
+            .insert("p4-submitted-files".into(), 30.0);
+        layouts
+            .p4_file_history
+            .insert("p4-file-history".into(), 50.0);
+        layouts.p4_pending.insert("p4-pending-tree".into(), 40.0);
+        layouts.p4_shelves.insert("p4-shelves-list".into(), 38.0);
+
+        let raw = serde_json::to_string(&layouts).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(wire["p4Files"]["p4-tree"], 25.0);
+        assert_eq!(wire["p4Submitted"]["p4-submitted-list"], 45.0);
+        assert_eq!(wire["p4SubmittedDetails"]["p4-submitted-files"], 30.0);
+        assert_eq!(wire["p4FileHistory"]["p4-file-history"], 50.0);
+        assert_eq!(wire["p4Pending"]["p4-pending-tree"], 40.0);
+        assert_eq!(wire["p4Shelves"]["p4-shelves-list"], 38.0);
+
+        let restored: PanelLayouts = serde_json::from_str(&raw).unwrap();
+        assert_eq!(restored.p4_files.get("p4-tree"), Some(&25.0));
+        assert_eq!(restored.p4_shelves.get("p4-shelves-list"), Some(&38.0));
     }
 }

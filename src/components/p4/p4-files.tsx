@@ -38,7 +38,7 @@ import { useWorkspaceSearch } from "./use-workspace-search";
 import { Button } from "@/components/ui/button";
 import { useFileQuery } from "@/lib/use-file-query";
 import { useP4Pick } from "@/state/p4-context";
-import type { P4Connection, P4DirEntry, P4EntryStatus } from "@/types/p4";
+import type { P4Connection, P4DirEntry, P4EntryStatus, P4StatusFlags } from "@/types/p4";
 
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
 
@@ -90,6 +90,7 @@ export function P4Files({ children }: { children?: ReactNode }) {
         ignored: hit.ignored,
         status: hit.status,
         detail: hit.detail,
+        ...pickStatusFlags(hit),
       }))
       .filter((node) => node.relative);
   }, [fileQuery.result, mode, root]);
@@ -749,7 +750,7 @@ function mergeListingStatus(entries: P4TreeEntry[], statuses: P4EntryStatus[], d
       ...entry,
       p4Status: status,
       ignored: entry.ruleIgnored && !isVersioned(status),
-      icon: <FileStatusIcon status={status} />,
+      icon: <FileStatusIcon status={status} {...pickStatusFlags(found)} />,
       iconTitle: detail ? <FileStatusTip text={detail} /> : undefined,
     };
   });
@@ -777,8 +778,19 @@ function includeVersionedParents(entries: Record<string, P4TreeEntry[]>) {
   )]));
 }
 
+function pickStatusFlags(item?: P4StatusFlags): P4StatusFlags {
+  return {
+    stale: item?.stale,
+    conflict: item?.conflict,
+    otherOpen: item?.otherOpen,
+    otherLock: item?.otherLock,
+    ourLock: item?.ourLock,
+    shelved: item?.shelved,
+  };
+}
+
 function decorateSearchEntry(node: SearchNode, entry: FileTreeEntry): FileTreeEntry {
-  return { ...entry, icon: node.dir ? undefined : <FileStatusIcon status={node.status} />,
+  return { ...entry, icon: node.dir ? undefined : <FileStatusIcon status={node.status} {...pickStatusFlags(node)} />,
     iconTitle: node.detail ? <FileStatusTip text={node.detail} /> : undefined };
 }
 
@@ -790,7 +802,7 @@ function presentFile(entry: P4DirEntry): P4TreeEntry {
     ruleIgnored: entry.ignored,
     p4Status: entry.status,
     ignored: entry.ignored && !isVersioned(entry.status),
-    icon: entry.dir ? undefined : <FileStatusIcon status={entry.status} />,
+    icon: entry.dir ? undefined : <FileStatusIcon status={entry.status} {...pickStatusFlags(entry)} />,
     iconTitle: entry.detail ? <FileStatusTip text={entry.detail} /> : undefined,
   };
 }

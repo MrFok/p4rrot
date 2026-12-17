@@ -1,4 +1,4 @@
-use super::P4DirEntry;
+use super::{workspace::P4StatusFlags, P4DirEntry};
 use crate::error::{AppError, AppResult};
 use std::fs::{self, OpenOptions};
 use std::path::{Component, Path, PathBuf};
@@ -54,6 +54,7 @@ pub fn offline_list(root: &str, relative: &str) -> AppResult<Vec<P4DirEntry>> {
             dir: metadata.is_dir(),
             ignored: false,
             detail: String::new(),
+            flags: P4StatusFlags::default(),
             status: if metadata.permissions().readonly() {
                 "readonly"
             } else {

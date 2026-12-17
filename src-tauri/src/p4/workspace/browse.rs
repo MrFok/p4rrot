@@ -2,7 +2,7 @@
 use super::{
     env_for, field, find_config, read_config, run_ok, unescape_p4_path, workspace_directory,
     workspace_file_spec, P4Changelist, P4Connection, P4DirEntry, P4EntryStatus, P4File,
-    P4FileSearch,
+    P4FileSearch, P4StatusFlags,
 };
 use crate::error::{AppError, AppResult};
 use crate::git::strip_verbatim_prefix;
@@ -40,6 +40,7 @@ pub fn list_dir(
             dir: file_type.is_dir(),
             status: String::new(),
             detail: String::new(),
+            flags: P4StatusFlags::default(),
         });
     }
     entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
@@ -166,6 +167,7 @@ pub fn list_depot(connection: &P4Connection, path: &str) -> AppResult<Vec<P4DirE
                 dir: true,
                 status: String::new(),
                 detail: String::new(),
+                flags: P4StatusFlags::default(),
             });
         }
         sort_dir_entries(&mut entries);
@@ -199,6 +201,7 @@ pub fn list_depot(connection: &P4Connection, path: &str) -> AppResult<Vec<P4DirE
             dir: true,
             status: String::new(),
             detail: String::new(),
+            flags: P4StatusFlags::default(),
         });
     }
     for record in file_records {
@@ -213,6 +216,7 @@ pub fn list_depot(connection: &P4Connection, path: &str) -> AppResult<Vec<P4DirE
             dir: false,
             status: String::new(),
             detail: String::new(),
+            flags: P4StatusFlags::default(),
         });
     }
     sort_dir_entries(&mut entries);
@@ -268,6 +272,7 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
                 dir: false,
                 status: String::new(),
                 detail: String::new(),
+                flags: P4StatusFlags::default(),
             });
             if hits.len() >= DEPOT_SEARCH_LIMIT {
                 truncated = true;
@@ -548,6 +553,7 @@ fn statuses_from(env: &P4Env, paths: &[String], depot: bool) -> Vec<P4EntryStatu
         }
         let depot_path = field(record, "depotFile");
         let (status, detail) = status_of(record);
+        let flags = status_flags(record);
         if status == "edit" && depot_path.starts_with("//") {
             edits.push(depot_path.clone());
         }
@@ -558,6 +564,7 @@ fn statuses_from(env: &P4Env, paths: &[String], depot: bool) -> Vec<P4EntryStatu
             path,
             status,
             detail,
+            flags,
         });
     }
     let same = unchanged_opened(env, &edits);
@@ -667,6 +674,7 @@ pub(super) fn plain_dir(name: &str, path: &Path) -> P4DirEntry {
         dir: true,
         status: String::new(),
         detail: String::new(),
+        flags: P4StatusFlags::default(),
     }
 }
 
@@ -689,7 +697,7 @@ pub(super) fn annotate_paths(connection: &P4Connection, files: &mut [P4DirEntry]
         return;
     }
     let env = env_for(connection);
-    let mut known = HashMap::<String, (String, String)>::new();
+    let mut known = HashMap::<String, ((String, String), P4StatusFlags)>::new();
     let mut depot_of = HashMap::<String, String>::new();
     let paths: Vec<String> = files
         .iter()
@@ -706,7 +714,7 @@ pub(super) fn annotate_paths(connection: &P4Connection, files: &mut [P4DirEntry]
             if depot_path.starts_with("//") {
                 depot_of.insert(key.clone(), depot_path);
             }
-            known.insert(key, status_of(&record));
+            known.insert(key, (status_of(&record), status_flags(&record)));
         }
     }
     if known.is_empty() {
@@ -716,13 +724,15 @@ pub(super) fn annotate_paths(connection: &P4Connection, files: &mut [P4DirEntry]
     let same = unchanged_opened(&env, &edits);
     for file in files {
         let key = local_path_key(&file.path);
-        let Some((status, detail)) = known.get(&key) else {
+        let Some(((status, detail), flags)) = known.get(&key) else {
             file.status = "local".to_string();
             file.detail = "Not in the depot".to_string();
+            file.flags = P4StatusFlags::default();
             continue;
         };
         file.status.clone_from(status);
         file.detail.clone_from(detail);
+        file.flags = flags.clone();
         let depot = depot_of.get(&key).map(String::as_str).unwrap_or("");
         if file.status == "edit" && path_is_unchanged(&same, depot, &file.path) {
             mark_clean_checkout(&mut file.status, &mut file.detail);
@@ -731,7 +741,7 @@ pub(super) fn annotate_paths(connection: &P4Connection, files: &mut [P4DirEntry]
 }
 
 fn edits_in(
-    known: &HashMap<String, (String, String)>,
+    known: &HashMap<String, ((String, String), P4StatusFlags)>,
     depot_of: &HashMap<String, String>,
     files: &[P4DirEntry],
 ) -> Vec<String> {
@@ -739,7 +749,7 @@ fn edits_in(
         .iter()
         .filter_map(|file| {
             let key = local_path_key(&file.path);
-            let (status, _) = known.get(&key)?;
+            let ((status, _), _) = known.get(&key)?;
             if status != "edit" {
                 return None;
             }
@@ -806,6 +816,7 @@ pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut
             }
         }
         (file.status, file.detail) = combine_status(record.map(status_of), &file.action);
+        file.flags = record.map(status_flags).unwrap_or_default();
         if !file.shelved && file.status == "edit" && file.depot_path.starts_with("//") {
             edits.push(file.depot_path.clone());
         }
@@ -881,6 +892,26 @@ struct OtherOpen {
     label: String,
     change: String,
     locked: bool,
+}
+
+fn status_flags(record: &ZtagRecord) -> P4StatusFlags {
+    let have = field(record, "haveRev").parse::<u64>().unwrap_or(0);
+    let head = field(record, "headRev").parse::<u64>().unwrap_or(0);
+    let others = field(record, "otherOpen").parse::<u64>().unwrap_or(0);
+    let openers = other_opens(record);
+    let locked_openers = openers.iter().filter(|item| item.locked).count() as u64;
+    let unlocked_openers = openers.iter().any(|item| !item.locked);
+    let other_lock = record.contains_key("otherLock") || locked_openers > 0;
+    let other_open = unlocked_openers
+        || (!openers.is_empty() && others > openers.len() as u64)
+        || (openers.is_empty() && if other_lock { others > 1 } else { others > 0 });
+    P4StatusFlags {
+        stale: head > have && head > 0,
+        conflict: record.contains_key("unresolved"),
+        other_open,
+        other_lock,
+        our_lock: record.contains_key("ourLock"),
+    }
 }
 
 fn status_of(record: &ZtagRecord) -> (String, String) {
@@ -1495,5 +1526,50 @@ Description:
         );
         assert_eq!(depot_base("//depot/docs/a%23b.txt"), "a#b.txt");
         assert_eq!(depot_base("//depot/literal%2523.txt"), "literal%23.txt");
+    }
+
+    #[test]
+    fn status_flags_distinguish_concurrent_open_lock_stale_and_conflict() {
+        let locked_only = status_flags(&record(&[
+            ("otherOpen", "1"),
+            ("otherLock", "alice@pc"),
+            ("otherOpen0", "alice@pc"),
+        ]));
+        assert!(locked_only.other_lock);
+        assert!(!locked_only.other_open);
+
+        let mixed = status_flags(&record(&[
+            ("unresolved", "1"),
+            ("haveRev", "1"),
+            ("headRev", "2"),
+            ("ourLock", ""),
+            ("otherOpen", "2"),
+            ("otherLock", "alice@pc"),
+            ("otherOpen0", "alice@pc"),
+            ("otherOpen1", "bob@pc"),
+        ]));
+        assert_eq!(
+            mixed,
+            P4StatusFlags {
+                stale: true,
+                conflict: true,
+                other_open: true,
+                other_lock: true,
+                our_lock: true,
+            }
+        );
+
+        let wire = serde_json::to_value(P4EntryStatus {
+            path: "//depot/a.txt".into(),
+            status: "conflict".into(),
+            detail: "Needs resolve".into(),
+            flags: mixed,
+        })
+        .unwrap();
+        assert_eq!(wire["stale"], true);
+        assert_eq!(wire["conflict"], true);
+        assert_eq!(wire["otherOpen"], true);
+        assert_eq!(wire["otherLock"], true);
+        assert_eq!(wire["ourLock"], true);
     }
 }
