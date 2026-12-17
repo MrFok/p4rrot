@@ -30,6 +30,7 @@ import type { FileDiff } from "@/types/diff";
 import type { P4Changelist } from "@/types/p4";
 
 interface SubmittedSearch {
+  exact?: boolean;
   query: string;
   user: string;
   client: string;
@@ -51,7 +52,7 @@ export interface SubmittedSnapshot {
 
 export type SubmittedHistoryModel = Partial<Pick<ReturnType<typeof useP4>, "submittedError" | "submittedDetailError">> & Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
 
-export function P4Submitted({history, historyScope, layout = "columns"}: {history?: SubmittedHistoryModel; historyScope?: string; layout?: "columns" | "stacked"} = {}) {
+export function P4Submitted({jump, onJumpHandled, history, historyScope, layout = "columns"}: {jump?: P4Changelist; onJumpHandled?: () => void; history?: SubmittedHistoryModel; historyScope?: string; layout?: "columns" | "stacked"} = {}) {
   const panels = usePanelGroupLayout("p4Submitted");
   const details = usePanelGroupLayout("p4SubmittedDetails");
   const stacked = layout === "stacked";
@@ -87,7 +88,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     search.client === p4.submittedClient;
   const changes = useMemo(() => {
     if (!needle || !remoteReady || !search) return localMatches;
-    return mergeById(search.changes, localMatches);
+    return search.exact ? search.changes : mergeById(search.changes, localMatches);
   }, [localMatches, needle, remoteReady, search]);
   const hasMore = needle ? Boolean(remoteReady && search?.hasMore) : p4.submittedHasMore;
   const listRef = useRef<HTMLDivElement>(null);
@@ -117,6 +118,23 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const loadSubmitted = p4.loadSubmitted;
   const listUsers = p4.listUsers;
   const listClients = p4.listClients;
+  const [appliedJump, setAppliedJump] = useState<P4Changelist>();
+  if (appliedJump !== jump) {
+    setAppliedJump(jump);
+    if (jump) {
+      setQuery(jump.id);
+      setPicked(null);
+      setSearching(false);
+      setSearch({
+        query: jump.id, exact: true, user: p4.submittedUser, client: p4.submittedClient,
+        changes: [jump], hasMore: false, scannedThrough: null,
+      });
+    }
+  }
+  useLayoutEffect(() => {
+    if (jump) onJumpHandled?.();
+  }, [jump, onJumpHandled]);
+
   const currentUser = connection?.user ?? "";
   const loaded = useRef({ scope: "", users: false, clientsFor: "" });
 

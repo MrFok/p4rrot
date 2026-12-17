@@ -1,4 +1,12 @@
 {
+  "jumpChange": "Jump to changelist...",
+  "goChange": "Go to changelist…",
+  "invalidChange": "Enter a positive changelist number, such as 123 or #123.",
+  "missingChange": "Changelist not found.",
+  "lookupFailed": "Could not look up the changelist.",
+  "filterPending": "Filter by CR, changelist, description or path",
+  "clearPending": "Clear filter",
+  "noPendingMatches": "No matching changelists.",
   "copyFileList": "Copy file list",
   "openP4Merge": "Open in P4Merge",
   "compareRevisions": "Compare revisions",

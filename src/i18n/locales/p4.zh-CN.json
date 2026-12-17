@@ -1,4 +1,12 @@
 {
+  "jumpChange": "跳转到更改列表...",
+  "goChange": "转到更改列表…",
+  "invalidChange": "请输入正整数更改列表编号，例如 123 或 #123。",
+  "missingChange": "未找到更改列表。",
+  "lookupFailed": "无法查询更改列表。",
+  "filterPending": "按 CR、更改列表、描述或路径筛选",
+  "clearPending": "清除筛选",
+  "noPendingMatches": "没有匹配的更改列表。",
   "copyFileList": "复制文件列表",
   "openP4Merge": "在 P4Merge 中打开",
   "compareRevisions": "比较修订版本",

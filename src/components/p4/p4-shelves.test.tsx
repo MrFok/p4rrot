@@ -292,3 +292,25 @@ it("opens the pending shelf from its menu and restores only the selected files i
   await click("Restore 1 file");
   expect(calls.restoreShelf).toHaveBeenCalledWith({changeId:"120",target:"default",files:["//project/main/app.ts"],stream:""}, undefined);
 });
+
+it("clears picked shelf files when a pending filter hides their changelist", async () => {
+  await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
+  await field('input[type="search"]', "//depot/app");
+  await click("app.ts");
+  expect(button("app.ts").classList.contains("bg-muted")).toBe(true);
+  await field('input[type="search"]', "#999");
+  expect(container.textContent).toContain("No matching changelists");
+  await click("Clear filter");
+  expect(button("app.ts").classList.contains("bg-muted")).toBe(false);
+});
+
+it("shows only the off-page submitted jump result even with a matching local description", async () => {
+  calls.revisionDiff.mockResolvedValue(null);
+  const jump = { ...shelf, id: "42", description: "Off-page result", status: "submitted" };
+  const history = { ...submittedModel, submitted: [{ ...shelf, description: "Unrelated 42" }],
+    submittedDetail: jump, selectedSubmitted: jump.id };
+  await act(async () => root.render(<TooltipProvider><P4Submitted history={history} jump={jump} /></TooltipProvider>));
+  expect(container.textContent).toContain("Off-page result");
+  expect(container.textContent).not.toContain("Unrelated 42");
+  expect(container.textContent).toContain("app.ts");
+});
