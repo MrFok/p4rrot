@@ -1,5 +1,7 @@
 import { WorkspaceProvider } from "@/state/workspace-context";
 import React from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { P4TreeCacheProvider } from "@/components/p4/p4-tree-cache";
 import ReactDOM from "react-dom/client";
 import App from "./App";
@@ -58,17 +60,20 @@ document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
 });
 
+const fileWindow = isTauri() && getCurrentWindow().label.startsWith("file-view-");
+const FileWindow = React.lazy(() => import("./components/p4/p4-file-window"));
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ThemeProvider>
       <TooltipProvider>
-        <WorkspaceProvider>
+        {fileWindow ? <React.Suspense><FileWindow /></React.Suspense> : <WorkspaceProvider>
           <P4Provider>
             <P4TreeCacheProvider><App /></P4TreeCacheProvider>
             <Toaster position="bottom-right" />
             <P4DialogHost />
           </P4Provider>
-        </WorkspaceProvider>
+        </WorkspaceProvider>}
       </TooltipProvider>
     </ThemeProvider>
   </React.StrictMode>,

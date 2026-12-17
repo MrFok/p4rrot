@@ -6,6 +6,7 @@ mod diff;
 mod editor;
 mod error;
 mod file_tools;
+mod file_window;
 mod fsutil;
 mod git;
 mod local_file;
@@ -2476,12 +2477,8 @@ fn sync_watches(paths: Vec<String>, app: AppHandle, state: State<WatchState>) ->
 }
 
 #[tauri::command]
-fn sync_window_chrome(theme: String, app: AppHandle) -> AppResult<()> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| AppError::msg("main window missing"))?;
+fn sync_window_chrome(theme: String, window: tauri::WebviewWindow) {
     apply_window_chrome(&window, theme != "light");
-    Ok(())
 }
 
 fn apply_window_chrome(window: &tauri::WebviewWindow, dark: bool) {
@@ -2644,7 +2641,10 @@ fn desktop_command_enabled(command: &str) -> bool {
 fn perforce_handler(
     dispatch: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
 ) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
-    move |request| desktop_command_enabled(request.message.command()) && dispatch(request)
+    move |request| {
+        file_window::allowed(request.message.webview().label(), request.message.command())
+            && dispatch(request)
+    }
 }
 
 #[test]
@@ -2681,6 +2681,14 @@ pub fn run() {
     platform::configure_main_webview(context.config_mut());
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(file_window::FileWindows::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<file_window::FileWindows>()
+                    .remove(window.label());
+            }
+        })
         .manage(WatchState::default())
         .manage(file_tools::ExternalFiles::default())
         .manage(updater::UpdateManager::default());
@@ -2688,7 +2696,10 @@ pub fn run() {
     let builder = builder.menu(macos_menu);
     builder
         .on_page_load(|webview, payload| {
-            if payload.event() != PageLoadEvent::Finished || payload.url().scheme() == "about" {
+            if webview.label() != "main"
+                || payload.event() != PageLoadEvent::Finished
+                || payload.url().scheme() == "about"
+            {
                 return;
             }
             let window = webview.window();
@@ -2740,6 +2751,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(perforce_handler(tauri::generate_handler![
+            file_window::p4_open_file_window,
+            file_window::read_file_window,
             initialize_repository,
             get_author_avatar,
             get_diagnostic_summary,

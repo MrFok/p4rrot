@@ -1,5 +1,8 @@
 import { CopyIcon, ExternalLinkIcon, FolderOpenIcon, FileDiffIcon, HistoryIcon } from "lucide-react";
 import { toast } from "sonner";
+import { invoke } from "@tauri-apps/api/core";
+import { useWorkspaceSelect } from "@/state/workspace-context";
+import type { FileWindowTarget } from "./p4-file-window";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { useTranslation } from "@/i18n";
 import { p4Api } from "@/lib/p4";
@@ -37,6 +40,14 @@ export function ChangeItems({ id, description, submitted = true }: { id: string;
 export function FileItems({ path, source }: { path: string; source?: P4FileSource }) {
   const { t } = useTranslation();
   const { connection } = useP4Pick(["connection"]);
+  const prefs = useWorkspaceSelect(state => state.prefs);
+  const diff = source?.kind === "opened" || source?.kind === "revision" || source?.kind === "shelf" ? source : null;
+  function openWindow(target: FileWindowTarget) {
+    const { language, codeFontFamily, codeFontSize, diffSplit, diffIgnoreWhitespace } = prefs;
+    void invoke("p4_open_file_window", {
+      connection, target, display: { language, codeFontFamily, codeFontSize, diffSplit, diffIgnoreWhitespace },
+    }).catch(() => toast.error(t("p4.viewFailed")));
+  }
   async function openWorkspaceFile(reveal: boolean) {
     if (!connection) return;
     try {
@@ -52,6 +63,12 @@ export function FileItems({ path, source }: { path: string; source?: P4FileSourc
     <ContextMenuItem onSelect={() => showTree(path.startsWith("//") ? "depot" : "workspace", path)}>
       <HistoryIcon />{t("p4.fileHistoryAction")}
     </ContextMenuItem>
+    {connection && <ContextMenuItem onSelect={() => openWindow({ kind: "history", path })}>
+      <ExternalLinkIcon />{t("p4.historyWindow")}
+    </ContextMenuItem>}
+    {connection && diff && <ContextMenuItem onSelect={() => openWindow(diff)}>
+      <ExternalLinkIcon />{t("p4.diffWindow")}
+    </ContextMenuItem>}
     {connection && source && <ContextMenuItem onSelect={() => {
       void openExternalDiff({ kind: "perforce", connection, source })
         .catch(() => toast.error(t("p4.externalDiffFailed")));
