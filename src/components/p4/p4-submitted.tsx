@@ -10,6 +10,7 @@ import { DownloadIcon, HistoryIcon } from "lucide-react";
 import { AuthorName, ExactTime } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
 import { P4ChangeFiles } from "@/components/p4/p4-change-files";
+import { SubmittedOverview } from "./p4-submitted-overview";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4GetRevisionDialog, type P4RevisionTarget } from "@/components/p4/p4-get-revision-dialog";
 import { HistorySkeleton } from "@/components/skeletons";
@@ -38,14 +39,14 @@ interface SubmittedSearch {
   scannedThrough: number | null;
 }
 
-type LoadedDiff = { key: string; diff?: FileDiff | null; error?: string };
+type PickedFile = { change: P4Changelist; scope: string; path: string };
+type LoadedDiff = { picked: PickedFile; read: ReturnType<typeof useP4>["revisionDiff"]; diff?: FileDiff | null; error?: string };
 
 export interface SubmittedSnapshot {
   query: string;
-  picked: string | null;
+  picked: PickedFile | null;
   search: SubmittedSearch | null;
   loadedDiff: LoadedDiff | null;
-  diffAttempt: number;
   autoLoads: { key: string; count: number };
 }
 
@@ -68,13 +69,13 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   const connection = p4.connection;
   const [saved] = useState(() => !history && connection ? cache?.get(connection) : undefined);
   const [query, setQuery] = useState(saved?.query ?? "");
-  const [picked, setPicked] = useState<string | null>(saved?.picked ?? null);
+  const [picked, setPicked] = useState(saved?.picked ?? null);
   const [users, setUsers] = useState<string[]>([]);
   const [clients, setClients] = useState<string[]>([]);
   const [search, setSearch] = useState<SubmittedSearch | null>(saved?.search ?? null);
   const [searching, setSearching] = useState(false);
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
-  const scope = connection ? `${connection.port}\n${connection.client}` : "";
+  const scope = JSON.stringify([connection, historyScope]);
   const needle = query.trim().toLowerCase();
   const localMatches = useMemo(() => {
     if (!needle) return p4.submitted;
@@ -92,28 +93,26 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   const hasMore = needle ? Boolean(remoteReady && search?.hasMore) : p4.submittedHasMore;
   const listRef = useRef<HTMLDivElement>(null);
   const paging = useRef(false);
-  const detail = p4.submittedDetail;
+  const detail = p4.submittedDetail?.id === p4.selectedSubmitted ? p4.submittedDetail : null;
   const selectSubmitted = p4.selectSubmitted;
   const selectedSubmitted = p4.selectedSubmitted;
   const submitted = p4.submitted;
   const submittedLoading = p4.submittedLoading;
-  const selectedRow = submitted.find((change) => change.id === selectedSubmitted) ?? null;
+  const selectedRow = changes.find(change => change.id === selectedSubmitted)
+    ?? submitted.find(change => change.id === selectedSubmitted) ?? null;
   const meta = detail ?? selectedRow;
-  const file =
-    picked && detail?.files.some((item) => item.depotPath === picked)
-      ? picked
-      : (detail?.files[0]?.depotPath ?? null);
-  const fileIndex = detail?.files.findIndex(item => item.depotPath === file) ?? -1;
+  const fileIndex = picked && picked.scope === scope && picked.change === detail
+    ? detail.files.findIndex(item => item.depotPath === picked.path) : -1;
   const fileItem = detail?.files[fileIndex];
-  const diffPath = fileItem?.depotPath ?? "";
-  const diffRev = fileItem?.rev ?? "";
-  const [diffAttempt, retryDiff] = useState(saved?.diffAttempt ?? 0);
+  const file = fileItem?.depotPath ?? null;
+  function pickFile(path: string) {
+    if (detail) setPicked({ change: detail, scope, path });
+  }
   const [loadedDiff, setLoadedDiff] = useState<LoadedDiff | null>(saved?.loadedDiff ?? null);
   const revisionDiff = p4.revisionDiff;
-  const diffKey = diffPath && diffRev ? JSON.stringify([scope, diffPath, diffRev, diffAttempt]) : "";
-  const diff = loadedDiff?.key === diffKey ? loadedDiff.diff ?? null : null;
-  const diffError = loadedDiff?.key === diffKey ? loadedDiff.error : null;
-  const diffLoading = diffKey !== "" && loadedDiff?.key !== diffKey;
+  if (picked && !fileItem) setPicked(null);
+  const current = fileItem && loadedDiff?.picked === picked && loadedDiff.read === revisionDiff ? loadedDiff : null;
+  const diff = current?.diff ?? null;
   const loadSubmitted = p4.loadSubmitted;
   const listUsers = p4.listUsers;
   const listClients = p4.listClients;
@@ -150,21 +149,20 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   }, [selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
 
   useEffect(() => {
-    if (!diffPath || !diffRev || loadedDiff?.key === diffKey) return;
-    const key = diffKey;
+    if (!picked || !fileItem?.rev || current) return;
     let live = true;
-    void revisionDiff(diffPath, diffRev)
+    void revisionDiff(fileItem.depotPath, fileItem.rev)
       .then((next) => {
-        if (live) setLoadedDiff({ key, diff: next });
+        if (live) setLoadedDiff({ picked, read: revisionDiff, diff: next });
       })
       .catch((caught) => {
         if (!live) return;
-        setLoadedDiff({ key, error: p4DisplayError(caught) });
+        setLoadedDiff({ picked, read: revisionDiff, error: p4DisplayError(caught) });
       });
     return () => {
       live = false;
     };
-  }, [diffKey, diffPath, diffRev, loadedDiff, revisionDiff]);
+  }, [picked, fileItem, current, revisionDiff]);
 
   function ensureUsers() {
     if (!connection || loaded.current.users) return;
@@ -267,9 +265,9 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   const autoLoads = useRef(saved?.autoLoads ?? { key: "", count: 0 });
   useLayoutEffect(() => {
     if (!history && connection) {
-      cache?.set(connection, { query, picked, search, loadedDiff, diffAttempt, autoLoads: autoLoads.current });
+      cache?.set(connection, { query, picked, search, loadedDiff, autoLoads: autoLoads.current });
     }
-  }, [cache, connection, diffAttempt, history, loadedDiff, picked, query, search]);
+  }, [cache, connection, history, loadedDiff, picked, query, search]);
   useEffect(() => {
     loadMoreRef.current = loadMore;
   });
@@ -361,7 +359,11 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                             "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/70",
                             active && "bg-muted",
                           )}
-                          onClick={() => void p4.selectSubmitted(change.id)}
+                          aria-current={active || undefined}
+                          onClick={() => {
+                            setPicked(null);
+                            void p4.selectSubmitted(change.id);
+                          }}
                         >
                           <SubmittedHistoryMarker before={index > 0} after={index < changes.length - 1 || hasMore} className="-my-1.5" />
                           <ChangeNumber id={change.id} />
@@ -415,29 +417,25 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
             <Button size="sm" variant="outline" onClick={() => void selectSubmitted(selectedSubmitted)}>{t("common.retry")}</Button>
           </div>
         ) : <ResizablePanelGroup {...details} orientation={stacked ? "horizontal" : "vertical"} className="min-h-0 min-w-0">
-          <ResizablePanel id="p4-submitted-files" defaultSize={stacked ? "34%" : "32%"} minSize={stacked ? "20%" : "16%"} maxSize={stacked ? "55%" : undefined}>
-            <P4ChangeFiles detail={detail} summary={meta} file={file} loading={Boolean(p4.selectedSubmitted && !detail)} binaryPath={diff?.binary ? diff.path : undefined} onSelect={setPicked} onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
+          <ResizablePanel id="p4-submitted-files" defaultSize={stacked ? "34%" : "32%"} minSize={stacked ? "20%" : "88px"} maxSize={stacked ? "55%" : undefined}>
+            <P4ChangeFiles key={selectedSubmitted} detail={detail} file={file} loading={Boolean(selectedSubmitted && !detail)}
+              binaryPath={diff?.binary ? diff.path : undefined} onSelect={pickFile} onOverview={() => setPicked(null)}
+              onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel id="p4-submitted-diff" defaultSize={stacked ? "66%" : "68%"} minSize={stacked ? "30%" : "24%"}>
-            <P4Diff
-              onPrevFile={detail && fileIndex > 0 ? () => setPicked(detail.files[fileIndex - 1].depotPath) : undefined}
-              onNextFile={detail && fileIndex >= 0 && fileIndex + 1 < detail.files.length ? () => setPicked(detail.files[fileIndex + 1].depotPath) : undefined}
-              fileSource={file && fileItem ? {kind:"revision",path:file,revision:fileItem.rev} : undefined}
+            {detail && fileItem ? <P4Diff
+              changeId={detail.id}
+              revisionAction={fileItem.action}
+              onPrevFile={fileIndex > 0 ? () => pickFile(detail.files[fileIndex - 1].depotPath) : undefined}
+              onNextFile={fileIndex + 1 < detail.files.length ? () => pickFile(detail.files[fileIndex + 1].depotPath) : undefined}
+              fileSource={{kind:"revision",path:fileItem.depotPath,revision:fileItem.rev}}
               diff={diff}
-              error={diffError}
-              onRetry={() => retryDiff(value => value + 1)}
-              loading={diffLoading || (Boolean(p4.selectedSubmitted) && !detail)}
-              empty={
-                !p4.selectedSubmitted
-                  ? t("p4.selectAChangelist")
-                  : detail && detail.files.length === 0
-                    ? t("p4.noFilesInThisChangelist")
-                    : file
-                      ? t("p4.noDifferencesInThisFile")
-                      : t("p4.selectAFileToSeeItsDiff")
-              }
-            />
+              error={current?.error}
+              onRetry={() => pickFile(fileItem.depotPath)}
+              loading={Boolean(fileItem.rev && !current)}
+              empty={t("p4.noDifferencesInThisFile")}
+            /> : <SubmittedOverview key={JSON.stringify([scope, selectedSubmitted])} change={meta} connection={connection} />}
           </ResizablePanel>
         </ResizablePanelGroup>}
       </ResizablePanel>

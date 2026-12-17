@@ -12,7 +12,7 @@ import type { FileDiff } from "@/types/diff";
 import type { P4Changelist, P4HistoryCursor, P4Revision } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({ filelog: vi.fn(), compareFiles: vi.fn(), revisionDiff: vi.fn(), describeSubmitted: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn() }));
-const prefs = { panelLayouts: { ...DEFAULT_PANEL_LAYOUTS } };
+const prefs = { panelLayouts: { ...DEFAULT_PANEL_LAYOUTS }, diffIgnoreWhitespace: false };
 const updatePanelLayout = vi.fn((id: PanelLayoutId, layout: PanelLayout) => {
   prefs.panelLayouts[id] = layout;
 });
@@ -41,16 +41,34 @@ const diff = (path: string): FileDiff => ({ path, oldPath: null, binary: false, 
 let root: Root, container: HTMLDivElement;
 async function render() { await act(async () => root.render(<StrictMode><TooltipProvider><P4FileHistory path="//depot/app.ts" /></TooltipProvider></StrictMode>)); }
 async function clickRevision(index: number, shiftKey = false) { await act(async () => document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')[index].dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey }))); }
+function fileButton(name: string) {
+  const row = document.querySelector<HTMLButtonElement>(`button:has([title="//depot/${name}"])`);
+  expect(row?.textContent).toContain(name);
+  expect(row?.querySelector('[title^="//depot/"] [role="img"]')?.textContent).toMatch(/^#\d+$/);
+  return row!;
+}
 function button(label: string) { const result = [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label); expect(result, label).toBeDefined(); return result!; }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.resetAllMocks();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   prefs.panelLayouts.p4FileHistory = DEFAULT_PANEL_LAYOUTS.p4FileHistory;
+  prefs.diffIgnoreWhitespace = false;
   calls.filelog.mockResolvedValue({ revisions: [revision("3"), revision("2")], next: null });
   calls.describeSubmitted.mockImplementation(async id => details(id)); calls.revisionDiff.mockImplementation(async path => diff(path));
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+
+it("clears the old preview while reloading the same revision with new whitespace settings", async () => {
+  await render();
+  const preview = () => container.querySelector("[data-diff-source]")?.textContent;
+  expect(preview()).toBe("//depot/app.ts");
+  calls.revisionDiff.mockReturnValue(new Promise(() => {}));
+  prefs.diffIgnoreWhitespace = true;
+  await render();
+  expect(preview()).toBe("");
+  expect(calls.revisionDiff).toHaveBeenCalledTimes(2);
+});
 
 it("describes the unselected revision and changelist on focus and hover without loading its details", async () => {
   const description = "Update layout\n\n  Preserve spacing and fix overflow";
@@ -132,7 +150,7 @@ it("restores the older revision only for the same file and connection", async ()
 it("shows the clicked revision immediately and lets its changelist files drive the diff", async () => {
   await render(); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "3");
   expect(document.querySelector('input')).toBeNull(); expect(button("Compare revisions")).toBeDefined();
-  await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3");
+  await act(async () => fileButton("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3");
   await clickRevision(1, true); expect(calls.describeSubmitted).toHaveBeenLastCalledWith("2"); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "2");
 });
 
@@ -144,7 +162,7 @@ it("discards late changelist details and diffs after another revision is selecte
   await act(async () => { oldDetail(details("3")); oldDiff(diff("stale")); });
   expect(document.body.textContent).not.toContain("stale");
   expect(document.querySelector('[data-diff-source]')?.getAttribute('data-diff-source')).toContain('"revision":"2"');
-  await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "2");
+  await act(async () => fileButton("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "2");
 });
 
 it("pages across renames and shows the selected historical depot path", async () => {
@@ -153,7 +171,7 @@ it("pages across renames and shows the selected historical depot path", async ()
   await render(); await act(async () => button("Load older revisions").click());
   expect(calls.filelog).toHaveBeenLastCalledWith("//depot/app.ts", cursor);
   await clickRevision(1); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/old.ts", "7");
-  expect(button("old.ts")).toBeDefined();
+  expect(fileButton("old.ts")).toBeDefined();
 });
 
 it("keeps the selected revision usable when its changelist detail fails", async () => {
@@ -161,11 +179,11 @@ it("keeps the selected revision usable when its changelist detail fails", async 
   await render(); expect(document.body.textContent).toContain("Detail unavailable");
   expect(calls.revisionDiff).toHaveBeenCalledWith("//depot/app.ts", "3");
   await act(async () => button("Retry").click());
-  expect(document.body.textContent).not.toContain("Detail unavailable"); expect(button("theme.ts")).toBeDefined();
+  expect(document.body.textContent).not.toContain("Detail unavailable"); expect(fileButton("theme.ts")).toBeDefined();
 });
 
 it("keeps history focused on revision details and diff without nested view controls", async () => {
-  await render(); await act(async () => button("theme.ts").click());
+  await render(); await act(async () => fileButton("theme.ts").click());
   expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3");
   expect(document.querySelector('[role="group"][aria-label="File view"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Line history");

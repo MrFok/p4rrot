@@ -201,7 +201,7 @@ function ShelfBrowser() {
                   </button> : null}
                   {detail.files.map(entry => <ContextMenu key={entry.depotPath}><ContextMenuTrigger asChild><button type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
                     <FileStatusIcon status={p4ActionStatus(entry.action)} />
-                    <ShelfFilePath path={entry.depotPath} directory={directory} />
+                    <ShelfFilePath path={entry.depotPath} directory={directory} rev={entry.rev} />
                   </button></ContextMenuTrigger><ContextMenuContent>
                     <FileItems path={entry.depotPath} source={{ kind: "shelf", path: entry.depotPath, changeId: detail.id }}
                       onHistory={() => { if (connection) cache?.set(connection, { user, client, query, id: detail.id, file: entry.depotPath }); }} />

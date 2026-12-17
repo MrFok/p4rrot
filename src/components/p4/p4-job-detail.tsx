@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { CopyIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useTranslation } from "@/i18n";
 import { p4Api } from "@/lib/p4";
@@ -10,20 +9,16 @@ import type { P4Connection } from "@/types/p4";
 
 type Source = { connection: P4Connection; id: string };
 
-export function JobKey({ connection, id, disabled }: Source & { disabled: boolean }) {
+export function JobKey({ id, disabled, selected, onSelect, panelId }: {
+  id: string; disabled: boolean; selected: boolean; panelId: string; onSelect: (trigger: HTMLButtonElement | null) => void;
+}) {
   const { t } = useTranslation();
   return (
-    <Dialog key={JSON.stringify([connection.port, connection.user, connection.client, connection.root, id])}>
-      <DialogTrigger asChild>
-        <Button variant="link" size="xs" className="min-w-0 justify-self-start px-0 font-mono"
-          disabled={disabled} aria-label={t("p4.jobs.view", { id })}>
-          <span className="truncate">{id}</span>
-        </Button>
-      </DialogTrigger>
-      <DialogContent aria-describedby={undefined} className="sm:max-w-lg">
-        <JobPanel connection={connection} id={id} />
-      </DialogContent>
-    </Dialog>
+    <Button variant="link" size="xs" className="min-w-0 justify-self-start px-0 font-mono aria-expanded:underline"
+      disabled={disabled} aria-label={t("p4.jobs.view", { id })} aria-expanded={selected} aria-controls={selected ? panelId : undefined}
+      onClick={event => onSelect(selected ? null : event.currentTarget)}>
+      <span className="truncate">{id}</span>
+    </Button>
   );
 }
 
@@ -53,7 +48,7 @@ function ReadJob<T>({ connection, id, load, children }: Source & {
   return children(result.data);
 }
 
-function JobPanel({ connection, id }: Source) {
+export function JobPanel({ connection, id, close }: Source & { close: () => void }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<"summary" | "changes">("summary");
   const [expanded, setExpanded] = useState("");
@@ -66,10 +61,11 @@ function JobPanel({ connection, id }: Source) {
     }
   }
 
-  return <>
-    <div className="flex items-center gap-2 pr-8">
-      <DialogTitle className="truncate font-mono">{id}</DialogTitle>
+  return <section aria-label={id} className="grid min-w-0 grid-cols-1 gap-2 rounded-md border bg-muted/20 p-3">
+    <div className="flex items-center gap-2">
+      <h4 className="truncate font-mono font-medium">{id}</h4>
       <Button size="icon-xs" variant="ghost" aria-label={t("p4.jobs.copy")} onClick={() => void copy()}><CopyIcon /></Button>
+      <Button size="xs" variant="ghost" className="ml-auto" onClick={close}>{t("common.close")}</Button>
     </div>
     <ReadJob connection={connection} id={id} load={p4Api.jobDetail}>{job => {
       const [title, ...body] = job.description.split("\n");
@@ -103,5 +99,5 @@ function JobPanel({ connection, id }: Source) {
         </div>
       </>;
     }}</ReadJob>
-  </>;
+  </section>;
 }

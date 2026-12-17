@@ -11,6 +11,7 @@ import { PendingRestoreShelfDialog, RestoreShelfDialog } from "./p4-restore-shel
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 import { onShowTree } from "@/lib/p4-navigation";
+import { p4Api } from "@/lib/p4";
 import type { P4Changelist } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({revisionDiff:vi.fn(),listShelves:vi.fn(),shelfDetail:vi.fn(),shelfDiff:vi.fn(),listUsers:vi.fn(),listClients:vi.fn(),previewUnshelve:vi.fn(),restoreShelf:vi.fn(),placeFiles:vi.fn(),selectFile:vi.fn(),setView:vi.fn(),closed:vi.fn()}));
@@ -44,10 +45,11 @@ async function field(selector:string,value:string,select=false) {
 async function toggle(path:string) {await act(async () => (document.querySelector(`[role="checkbox"][aria-label="${path}"]`) as HTMLButtonElement).click());}
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
+  vi.spyOn(p4Api, "submittedJobs").mockResolvedValue({ jobs: [], more: false });
   calls.listShelves.mockResolvedValue({changes:[shelf],hasMore:false,scannedThrough:null});calls.shelfDetail.mockResolvedValue(shelf);calls.shelfDiff.mockResolvedValue(null);calls.listUsers.mockResolvedValue(["alice"]);calls.listClients.mockResolvedValue(["main"]);calls.previewUnshelve.mockResolvedValue(preview);calls.restoreShelf.mockResolvedValue(undefined);
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
-afterEach(async () => {await act(async () => root.unmount());container.remove();});
+afterEach(async () => {await act(async () => root.unmount());container.remove();vi.restoreAllMocks();});
 
 it("retries failed shelf lists and diffs and invalidates the same shelf on reselection", async () => {
   calls.listShelves.mockRejectedValueOnce(new Error("List failed"));
@@ -71,7 +73,7 @@ const submittedModel = {
   loadSubmitted: vi.fn(), selectSubmitted: vi.fn(), setSubmittedFilter: vi.fn(), searchSubmitted: vi.fn(),
 };
 
-it("returns to Submitted with the remote pages and second diff without reloading", async () => {
+it("restores remote pages and an explicit diff only on the same connection", async () => {
   const visit = (visible: boolean) => act(async () => root.render(
     <TooltipProvider><P4TreeCacheProvider>{visible && <P4Submitted />}</P4TreeCacheProvider></TooltipProvider>
   ));
@@ -85,7 +87,8 @@ it("returns to Submitted with the remote pages and second diff without reloading
     await field("input", "Remote");
     await act(async () => vi.advanceTimersByTimeAsync(300));
     expect(container.textContent).toContain("Remote second");
-    await click("theme.ts");
+    expect(calls.revisionDiff).not.toHaveBeenCalled();
+    await click("theme.ts#1");
     await visit(false);
     await visit(true);
     await act(async () => vi.advanceTimersByTimeAsync(300));
@@ -94,13 +97,14 @@ it("returns to Submitted with the remote pages and second diff without reloading
     expect(container.textContent).toContain("Remote second");
     expect(submittedModel.searchSubmitted).toHaveBeenCalledTimes(2);
     expect(submittedModel.loadSubmitted).toHaveBeenCalledTimes(1);
-    expect(calls.revisionDiff).toHaveBeenCalledTimes(2);
+    expect(calls.revisionDiff).toHaveBeenCalledTimes(1);
     expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "1");
     await visit(false);
     connection = { ...connection };
     await visit(true);
     expect(container.querySelector("input")?.value).toBe("");
-    expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "1");
+    expect(calls.revisionDiff).toHaveBeenCalledTimes(1);
+    expect(button("Overview").getAttribute("aria-pressed")).toBe("true");
   } finally { vi.useRealTimers(); }
 });
 
@@ -119,6 +123,82 @@ it("retries failed submitted lists and descriptions", async () => {
   expect(history.selectSubmitted).toHaveBeenCalledWith(shelf.id);
 });
 
+it("shows the submitted message and Perforce jobs before a diff and keeps the file list in place", async () => {
+  vi.mocked(p4Api.submittedJobs).mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue({
+    jobs: [{ id: "issue-12", status: "verified", description: "Restore theme\nAdditional details" }], more: false,
+  });
+  calls.revisionDiff.mockResolvedValue(null);
+  await act(async () => root.render(<TooltipProvider><P4Submitted /></TooltipProvider>));
+  expect(p4Api.submittedJobs).toHaveBeenCalledWith(connection, shelf.id);
+  expect(container.textContent).toContain("Keep configuration together.");
+  expect(container.textContent).toContain("Could not load linked jobs.");
+  await click("Retry");
+  expect(container.textContent).toContain("issue-12");
+  expect(container.textContent).toContain("Restore theme");
+  expect(container.textContent).toContain("verified");
+  expect(container.textContent).not.toContain("Additional details");
+  expect(calls.revisionDiff).not.toHaveBeenCalled();
+  const files = container.querySelector<HTMLElement>('[aria-label="Changed files"]')!;
+  files.scrollTop = 80;
+  await click("theme.ts#1");
+  expect(calls.revisionDiff).toHaveBeenCalledExactlyOnceWith("//depot/theme.ts", "1");
+  expect(button("theme.ts#1").getAttribute("aria-current")).toBe("true");
+  await click("Overview");
+  expect(container.querySelector('[aria-label="Changed files"]')).toBe(files);
+  expect(files.scrollTop).toBe(80);
+  expect(files.querySelector("[aria-current]")).toBeNull();
+  expect(container.textContent).toContain("Restore theme");
+});
+
+it("scrolls through a large change without loading a diff or resetting the viewport on selection", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  try {
+    const files = Array.from({ length: 1500 }, (_, index) => ({ ...shelf.files[0], depotPath: `//depot/file-${index}.ts` }));
+    const detail = { ...shelf, status: "submitted", files };
+    calls.revisionDiff.mockResolvedValue(null);
+    await act(async () => root.render(<TooltipProvider><P4Submitted history={{ ...submittedModel, submittedDetail: detail }} /></TooltipProvider>));
+    const list = container.querySelector<HTMLElement>('[aria-label="Changed files"]')!;
+    expect(list.querySelectorAll("button").length).toBeLessThan(100);
+    expect(list.textContent).not.toContain("file-1499.ts");
+    const height = list.querySelector("button")!.getBoundingClientRect().height || parseFloat(list.querySelector("button")!.style.height);
+    list.scrollTop = height * 1490;
+    await act(async () => { list.dispatchEvent(new Event("scroll")); });
+    expect(calls.revisionDiff).not.toHaveBeenCalled();
+    await click("file-1499.ts#1");
+    expect(calls.revisionDiff).toHaveBeenCalledExactlyOnceWith("//depot/file-1499.ts", "1");
+    expect(list.scrollTop).toBe(height * 1490);
+    expect(list.querySelector("[aria-current]")?.textContent).toBe("file-1499.ts#1");
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("ignores older jobs, descriptions and diffs when two changes share the same file revision", async () => {
+  const next = { ...shelf, id: "121", description: "New change" };
+  const show = (selected: P4Changelist, detail = selected) => act(async () => root.render(
+    <TooltipProvider><P4Submitted layout="stacked" history={{ ...submittedModel, submitted: [shelf, next],
+      selectedSubmitted: selected.id, submittedDetail: detail }} /></TooltipProvider>,
+  ));
+  let failJobs!: (reason: Error) => void;
+  let failDiff!: (reason: Error) => void;
+  vi.mocked(p4Api.submittedJobs).mockReturnValueOnce(new Promise((_, reject) => { failJobs = reject; }));
+  calls.revisionDiff.mockReturnValueOnce(new Promise((_, reject) => { failDiff = reject; })).mockResolvedValue(null);
+  await show(shelf);
+  await show(next, shelf);
+  await act(async () => failJobs(new Error("Stale jobs")));
+  expect(container.querySelector("h2")?.textContent).toBe(next.description);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).not.toContain("app.ts");
+  await show(next);
+  await click("app.ts#1");
+  await show(shelf);
+  expect(button("Overview").getAttribute("aria-pressed")).toBe("true");
+  expect(calls.revisionDiff).toHaveBeenCalledTimes(1);
+  await click("app.ts#1");
+  await act(async () => failDiff(new Error("Stale diff")));
+  expect(calls.revisionDiff).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain("Stale diff");
+  expect(container.querySelector("#p4-submitted-diff")?.textContent).toBe("Diff");
+});
+
 it("retries a failed submitted revision for the same file", async () => {
   calls.revisionDiff.mockRejectedValueOnce(new Error("Revision failed")).mockResolvedValueOnce(null);
   await act(async () => root.render(<TooltipProvider><P4Submitted history={{
@@ -126,6 +206,7 @@ it("retries a failed submitted revision for the same file", async () => {
     submittedUser: "", submittedClient: "", submittedHasMore: false, submittedLoading: false,
     loadSubmitted: vi.fn(), selectSubmitted: vi.fn(), setSubmittedFilter: vi.fn(), searchSubmitted: vi.fn(),
   }} /></TooltipProvider>));
+  await click("app.ts#1");
   await click("Revision failed");
   expect(calls.revisionDiff).toHaveBeenCalledTimes(2);
   expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "1");
@@ -151,7 +232,7 @@ it("renders team shelf authors without a Git workspace", async () => {
 
 it("hides and restores the pending diff without changing the shelf selection", async () => {
   await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
-  await click("app.ts");
+  await click("app.ts#1");
   const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Hide diff"]')!;
   const diff = document.getElementById(toggle.getAttribute("aria-controls")!)!;
   await act(async () => toggle.click());
@@ -192,7 +273,7 @@ it("returns from File history to the filtered team shelf and the right-clicked f
 
 it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {
   await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
-  const file = button("app.ts");
+  const file = button("app.ts#1");
   const target = container.querySelector<HTMLElement>('[data-drop="open"][data-change="default"]')!;
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });
   async function drag(end: "pointerup" | "pointercancel") {
@@ -203,7 +284,7 @@ it("places a shelf selection at its drop target once and ignores cancelled drags
     });
   }
   try {
-    await act(async () => { file.click(); button("theme.ts").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); });
+    await act(async () => { file.click(); button("theme.ts#1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); });
     await drag("pointercancel");
     expect(calls.placeFiles).not.toHaveBeenCalled();
     await drag("pointerup");
@@ -265,7 +346,7 @@ it("shows the shared shelf directory once and disambiguates matching filenames",
   for (const file of files) {
     const checkbox = document.querySelector(`[role="checkbox"][aria-label="${file.depotPath}"]`)!;
     const row = checkbox.closest("label")!;
-    expect(row.textContent).toBe("shader.txt" + file.depotPath.split("/").at(-2));
+    expect(row.textContent).toBe("shader.txt#1" + file.depotPath.split("/").at(-2));
     expect(row.querySelector(`[title="${file.depotPath}"]`)).not.toBeNull();
   }
 });
@@ -342,12 +423,12 @@ it("opens the pending shelf from its menu and restores only the selected files i
 it("clears picked shelf files when a pending filter hides their changelist", async () => {
   await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
   await field('input[type="search"]', "//depot/app");
-  await click("app.ts");
-  expect(button("app.ts").classList.contains("bg-muted")).toBe(true);
+  await click("app.ts#1");
+  expect(button("app.ts#1").getAttribute("aria-pressed")).toBe("true");
   await field('input[type="search"]', "#999");
   expect(container.textContent).toContain("No matching changelists");
   await click("Clear filter");
-  expect(button("app.ts").classList.contains("bg-muted")).toBe(false);
+  expect(button("app.ts#1").getAttribute("aria-pressed")).toBe("false");
 });
 
 it("shows only the off-page submitted jump result even with a matching local description", async () => {

@@ -18,6 +18,7 @@ import { changeSummary } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { useP4Pick } from "@/state/p4-context";
+import { useWorkspaceSelect } from "@/state/workspace-context";
 import type { P4Changelist, P4File, P4HistoryCursor, P4Revision } from "@/types/p4";
 import type { FileDiff } from "@/types/diff";
 
@@ -97,7 +98,8 @@ function FileRevisions({ path }: { path: string }) {
   const change: P4Changelist | null = selected ? { ...(detail ?? { id: selected.change, user: selected.user, client: "", status: "submitted", description: selected.description, time: selected.time, shelved: false }), files } : null;
   const file = files.find(item => item.depotPath === picked) ?? focus;
   const diffPath = file?.depotPath ?? "", diffRev = file?.rev ?? "";
-  const diffKey = diffPath && diffRev ? `${diffPath}\0${diffRev}` : "";
+  const ignoreWhitespace = useWorkspaceSelect(state => state.prefs.diffIgnoreWhitespace);
+  const diffKey = diffPath && diffRev ? `${diffPath}\0${diffRev}\0${ignoreWhitespace}` : "";
   const currentDiff = loadedDiff?.key === diffKey ? loadedDiff : null;
   const diff = currentDiff?.diff ?? null;
   const diffLoading = Boolean(diffKey && !currentDiff);
@@ -173,7 +175,7 @@ function FileRevisions({ path }: { path: string }) {
         <ResizablePanel id="p4-file-diff" defaultSize="66%" minSize="30%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="relative flex min-h-0 flex-1 flex-col">
-              {currentDiff?.error ? <div role="alert" className="p-3 text-xs text-destructive"><p>{currentDiff.error}</p><Button size="xs" variant="outline" className="mt-2" onClick={() => {setLoadedDiff(null);setAttempt(value => value + 1);}}>{t("common.retry")}</Button></div> : <P4Diff diff={diff} loading={diffLoading} empty={t("p4.noTextDifferences")} fileSource={file ? {kind:"revision",path:file.depotPath,revision:file.rev} : undefined} />}
+              {currentDiff?.error ? <div role="alert" className="p-3 text-xs text-destructive"><p>{currentDiff.error}</p><Button size="xs" variant="outline" className="mt-2" onClick={() => {setLoadedDiff(null);setAttempt(value => value + 1);}}>{t("common.retry")}</Button></div> : <P4Diff changeId={change?.id} revisionAction={file?.action} diff={diff} loading={diffLoading} empty={t("p4.noTextDifferences")} fileSource={file ? {kind:"revision",path:file.depotPath,revision:file.rev} : undefined} />}
             </div>
           </div>
         </ResizablePanel>

@@ -131,7 +131,7 @@ export function RestoreShelfDialog({ detail, initialTarget, initialFiles, onClos
                 return next;
               }))} />
             <FileStatusIcon status={p4ActionStatus(entry.action)} />
-            <ShelfFilePath path={entry.depotPath} directory={directory} />
+            <ShelfFilePath path={entry.depotPath} directory={directory} rev={entry.rev} />
           </Label>)}
         </div>
       </div>
