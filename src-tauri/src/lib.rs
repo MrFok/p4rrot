@@ -12,6 +12,7 @@ mod local_file;
 mod locate;
 mod network;
 mod p4;
+pub use p4::presubmit::review_saved_file;
 mod persistence;
 mod platform;
 mod prefs;
@@ -2651,6 +2652,9 @@ fn perforce_client_command_boundary() {
     for command in [
         "p4_open",
         "p4_submit",
+        "p4_presubmit_review",
+        "p4_presubmit_recheck",
+        "p4_presubmit_cancel",
         "get_diagnostic_summary",
         "clear_diagnostic_logs",
         "open_diagnostic_directory",
@@ -2872,6 +2876,9 @@ pub fn run() {
             p4_open,
             p4_refresh_pending,
             p4_pending_files,
+            p4::presubmit::p4_presubmit_review,
+            p4::presubmit::p4_presubmit_recheck,
+            p4::presubmit::p4_presubmit_cancel,
             p4_submitted,
             p4_list_users,
             p4_list_clients,

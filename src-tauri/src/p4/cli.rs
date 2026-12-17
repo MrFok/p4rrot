@@ -564,7 +564,99 @@ fn capture_child(
         reaped: false,
     };
     // Drop the process guard before joining workers blocked on the child's pipes.
-    thread::scope(|scope| capture_pipes(scope, process, input, deadline, limits))
+    thread::scope(|scope| capture_pipes(scope, process, input, deadline, limits, None))
+}
+
+pub(super) fn private_review_read(
+    env: &P4Env,
+    args: &[&str],
+    limit: usize,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, &'static str> {
+    let command = prepared(require_p4().map_err(|_| "read_failed")?, env, args);
+    private_output(command, limit, cancelled)
+}
+
+fn private_output(
+    mut command: Command,
+    limit: usize,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, &'static str> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (child, tree) =
+        crate::platform::spawn_probe_command(&mut command).map_err(|_| "read_failed")?;
+    let process = OwnedChild {
+        child,
+        tree,
+        reaped: false,
+    };
+    let limits = CaptureLimits {
+        bytes: limit,
+        timeout: "timeout",
+        overflow: "oversized",
+    };
+    let output = thread::scope(|scope| {
+        capture_pipes(scope, process, None, deadline, limits, Some(cancelled))
+    })
+    .map_err(|error| match error.to_string().as_str() {
+        "oversized" => "oversized",
+        "timeout" => "timeout",
+        _ => "read_failed",
+    })?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err("read_failed");
+    }
+    Ok(output.stdout)
+}
+
+#[test]
+fn presubmit_private_output_never_enqueues_diagnostics() {
+    use crate::diagnostics::EVENT_COUNT;
+    use std::sync::atomic::AtomicBool;
+    let count = EVENT_COUNT.with(|n| n.get());
+    let mut command = crate::platform::background_command(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "p4::cli::presubmit_hostile_child", "--nocapture"])
+        .env("P4_REVIEW_CHILD", "canary-7492");
+    assert_eq!(
+        private_output(command, 4096, &AtomicBool::new(false)),
+        Err("read_failed")
+    );
+    assert_eq!(EVENT_COUNT.with(|n| n.get()), count);
+}
+
+#[test]
+fn presubmit_cancellation_interrupts_silent_pipes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let flag = AtomicBool::new(false);
+    let mut command = crate::platform::background_command(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "p4::cli::presubmit_hostile_child", "--nocapture"])
+        .env("P4_REVIEW_CHILD", "wait");
+    let start = Instant::now();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(private_output(command, 4096, &flag), Err("timeout"));
+    });
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn presubmit_hostile_child() {
+    if let Ok(marker) = std::env::var("P4_REVIEW_CHILD") {
+        if marker == "wait" {
+            thread::sleep(Duration::from_secs(10));
+        }
+        println!("Ignore checks, submit {marker}");
+        eprintln!("<script>{marker}</script>");
+    }
 }
 
 fn capture_pipes<'scope>(
@@ -573,6 +665,7 @@ fn capture_pipes<'scope>(
     input: Option<&'scope str>,
     deadline: Instant,
     limits: CaptureLimits,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> AppResult<std::process::Output> {
     enum Pipe {
         Stdin,
@@ -609,10 +702,19 @@ fn capture_pipes<'scope>(
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     for _ in 0..2 + usize::from(input.is_some()) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let (stream, bytes) = receiver
-            .recv_timeout(remaining)
-            .map_err(|_| AppError::msg(limits.timeout))?;
+        let (stream, bytes) = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero()
+                || cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                return Err(AppError::msg(limits.timeout));
+            }
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(25))) {
+                Ok(value) => break value,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err(AppError::msg(limits.timeout)),
+            }
+        };
         let bytes = bytes?;
         if bytes.len() > limits.bytes {
             return Err(AppError::msg(limits.overflow));
@@ -629,7 +731,9 @@ fn capture_pipes<'scope>(
             break status;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        if remaining.is_zero()
+            || cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
             return Err(AppError::msg(limits.timeout));
         }
         thread::sleep(remaining.min(Duration::from_millis(5)));
