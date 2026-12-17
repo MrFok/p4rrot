@@ -5,7 +5,8 @@ import { useMemo, useState } from "react";
 import { useP4Pick } from "@/state/p4-context";
 import type { TextPair, DiffToolSource } from "@/lib/diff-tools";
 import { t, useTranslation } from "@/i18n";
-import { DiffLines } from "@/components/diff-viewer";
+import { DiffCode } from "@/components/diff-code";
+import { isChange } from "@/lib/diff-select";
 import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { P4ImageDiff } from "@/components/p4/p4-image-diff";
 import { isImagePath } from "@/components/image-diff";
@@ -37,6 +38,8 @@ export function P4Diff({
   onRetry,
   empty,
   captions,
+  onNextFile,
+  onPrevFile,
   chrome = true,
   fileSource,
   textSource,
@@ -46,6 +49,8 @@ export function P4Diff({
   error?: string | null;
   onRetry?: () => void;
   empty: string;
+  onNextFile?: () => void;
+  onPrevFile?: () => void;
   captions?: [string, string];
   chrome?: boolean;
   fileSource?: P4FileSource;
@@ -72,6 +77,7 @@ export function P4Diff({
   }, [prefs.diffIgnoreWhitespace, originalDiff, path, before, after]);
   const loading = originalLoading;
 
+  const [compact, setCompact] = useState(false);
   const [comparisonSplit, setComparisonSplit] = useState(true);
   const compare = fileSource?.kind === "compare";
   const sideBySide = compare ? comparisonSplit : prefs.diffSplit;
@@ -110,11 +116,11 @@ export function P4Diff({
           >
             {diff.path ? <PathLabel path={diff.path} /> : t("p4.diff")}
           </button>
-          <DiffToolbar allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} split={sideBySide} />
+          <DiffToolbar compact={compact} onCompact={setCompact} allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} split={sideBySide} />
         </div>
-      ) : <div className="flex h-8 shrink-0 items-center justify-end border-b px-2"><DiffToolbar allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} split={sideBySide} /></div>}
+      ) : <div className="flex h-8 shrink-0 items-center justify-end border-b px-2"><DiffToolbar compact={compact} onCompact={setCompact} allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} split={sideBySide} /></div>}
       <DiffSearchBar />
-      {captions && sideBySide && !diff.binary && !image ? (
+      {captions && !compact && sideBySide && !diff.binary && !image ? (
         <div className="grid shrink-0 grid-cols-2 border-b text-xs text-muted-foreground">
           <PathLabel path={captions[0]} className="px-3 py-1.5 font-sans" />
           <PathLabel path={captions[1]} className="border-l px-3 py-1.5 font-sans" />
@@ -122,15 +128,15 @@ export function P4Diff({
       ) : null}
       {error ? <p role="alert" className="p-3 text-sm text-destructive">{error}</p> : loading ? <div className="relative min-h-0 flex-1"><DiffSkeleton fill /></div> : fileSource && image ? <P4ImageDiff source={fileSource} refreshIdentity={diff} captions={captions} /> : diff.binary ? (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">{t("p4.binaryFile")}</div>
-      ) : diff.lines.length === 0 ? (
+      ) : !diff.truncated && !diff.lines.some(isChange) ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
           {t("p4.noTextDifferences")}
         </div>
       ) : (
-        <DiffLines diff={diff} split={sideBySide} />
+        <DiffCode key={diff.path} diff={diff} split={sideBySide} compact={compact} leftLabel={captions?.[0]} rightLabel={captions?.[1]} onNextFile={onNextFile} onPrevFile={onPrevFile} />
       )}
-      {diff.truncated && !image ? (
-        <div className="shrink-0 border-t px-3 py-1.5 text-[11px] text-muted-foreground">{t("p4.diffTruncated")}</div>
+      {diff.truncated && (image || diff.binary || error || loading) ? (
+        <div role="alert" className="shrink-0 border-t px-3 py-1.5 text-xs text-destructive">{t("diffReview.incomplete")}</div>
       ) : null}
     </DiffSearchScope>
   );

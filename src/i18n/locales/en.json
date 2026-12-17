@@ -1,4 +1,14 @@
 {
+  "diffReview": {
+    "compact": "Compact",
+    "old": "Old",
+    "new": "New",
+    "status": "Hunk {{index}} of {{total}}",
+    "previous": "Previous hunk",
+    "next": "Next hunk",
+    "expand": "Show {{count}} more lines ({{remaining}} hidden)",
+    "incomplete": "Diff truncated. Review is incomplete."
+  },
   "offlineReview": {
     "assign": "Assign unclaimed reminders to {{client}}",
     "incomplete": "Perforce did not confirm all selected files. Scan again to review remaining changes."

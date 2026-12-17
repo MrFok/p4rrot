@@ -1,4 +1,14 @@
 {
+  "diffReview": {
+    "compact": "紧凑视图",
+    "old": "旧版",
+    "new": "新版",
+    "status": "第 {{index}} 个差异块，共 {{total}} 个",
+    "previous": "上一个差异块",
+    "next": "下一个差异块",
+    "expand": "再显示 {{count}} 行（已隐藏 {{remaining}} 行）",
+    "incomplete": "差异已截断，审阅内容不完整。"
+  },
   "offlineReview": {
     "assign": "将未归属的提醒分配给 {{client}}",
     "incomplete": "Perforce 未确认所有选中的文件。请重新扫描以查看剩余更改。"

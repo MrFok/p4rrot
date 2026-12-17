@@ -1,4 +1,4 @@
-import { Columns2Icon, ExternalLinkIcon, PilcrowIcon, SquarePenIcon } from "lucide-react";
+import { Columns2Icon, FoldVerticalIcon, ExternalLinkIcon, PilcrowIcon, SquarePenIcon } from "lucide-react";
 import { toast } from "sonner";
 import { DiffSearchButton } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
@@ -8,23 +8,31 @@ import { openDiffEditor, openExternalDiff, type DiffToolSource } from "@/lib/dif
 import { errorMessage } from "@/lib/git";
 import { useWorkspacePick } from "@/state/workspace-context";
 
-export function DiffToolbar({ textual, source, line = null, split, onSplit, allowExternalDiff = true }: {
+export function DiffToolbar({ textual, source, line = null, split, onSplit, compact, onCompact, allowExternalDiff = true }: {
   textual: boolean;
   source?: DiffToolSource | null;
   line?: number | null;
+  compact?: boolean;
+  onCompact?: (compact: boolean) => void;
   split?: boolean;
   onSplit?: (split: boolean) => void;
   allowExternalDiff?: boolean;
 }) {
   useTranslation();
   const { prefs, setDiffOptions } = useWorkspacePick(["prefs", "setDiffOptions"]);
-  const sideBySide = split ?? prefs.diffSplit;
+  const sideBySide = !compact && (split ?? prefs.diffSplit);
+  function toggleSplit() {
+    if (compact) onCompact?.(false);
+    if (onSplit) onSplit(!sideBySide);
+    else void setDiffOptions({ split: !sideBySide });
+  }
   const ignoreWhitespace = prefs.diffIgnoreWhitespace;
   const report = (operation: Promise<unknown>) => { void operation.catch(error => toast.error(errorMessage(error))); };
   return <div className="flex shrink-0 items-center gap-1">
     {textual ? <>
       <DiffSearchButton />
-      <HoverTip label={t("git-files.sideBySide")}><Button type="button" size="icon-xs" variant={sideBySide ? "secondary" : "ghost"} aria-pressed={sideBySide} aria-label={t("git-files.sideBySide")} onClick={() => onSplit ? onSplit(!sideBySide) : void setDiffOptions({ split: !sideBySide })}><Columns2Icon /></Button></HoverTip>
+      <HoverTip label={t("git-files.sideBySide")}><Button type="button" size="icon-xs" variant={sideBySide ? "secondary" : "ghost"} aria-pressed={sideBySide} aria-label={t("git-files.sideBySide")} onClick={toggleSplit}><Columns2Icon /></Button></HoverTip>
+      {onCompact && <HoverTip label={t("diffReview.compact")}><Button type="button" size="icon-xs" variant={compact ? "secondary" : "ghost"} aria-pressed={compact} aria-label={t("diffReview.compact")} onClick={() => onCompact(!compact)}><FoldVerticalIcon /></Button></HoverTip>}
       <HoverTip label={ignoreWhitespace ? t("git-files.whitespaceHint") : t("git-files.hideWhitespace")}><Button type="button" size="icon-xs" variant={ignoreWhitespace ? "secondary" : "ghost"} aria-pressed={ignoreWhitespace} aria-label={t("git-files.hideWhitespace")} onClick={() => void setDiffOptions({ ignoreWhitespace: !ignoreWhitespace })}><PilcrowIcon /></Button></HoverTip>
     </> : null}
     {source && allowExternalDiff ? <HoverTip label={t("git-files.openDiffTool")}><Button type="button" size="icon-xs" variant="ghost" aria-label={t("git-files.openDiffTool")} onClick={() => report(openExternalDiff(source))}><ExternalLinkIcon /></Button></HoverTip> : null}

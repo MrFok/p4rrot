@@ -103,7 +103,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     picked && detail?.files.some((item) => item.depotPath === picked)
       ? picked
       : (detail?.files[0]?.depotPath ?? null);
-  const fileItem = detail?.files.find((item) => item.depotPath === file) ?? null;
+  const fileIndex = detail?.files.findIndex(item => item.depotPath === file) ?? -1;
+  const fileItem = detail?.files[fileIndex];
   const diffPath = fileItem?.depotPath ?? "";
   const diffRev = fileItem?.rev ?? "";
   const [diffAttempt, retryDiff] = useState(saved?.diffAttempt ?? 0);
@@ -403,7 +404,9 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
           <ResizableHandle withHandle />
           <ResizablePanel id="p4-submitted-diff" defaultSize={stacked ? "66%" : "68%"} minSize={stacked ? "30%" : "24%"}>
             <P4Diff
-              fileSource={file && detail?.files.find((entry) => entry.depotPath === file) ? {kind:"revision",path:file,revision:detail.files.find((entry) => entry.depotPath === file)!.rev} : undefined}
+              onPrevFile={detail && fileIndex > 0 ? () => setPicked(detail.files[fileIndex - 1].depotPath) : undefined}
+              onNextFile={detail && fileIndex >= 0 && fileIndex + 1 < detail.files.length ? () => setPicked(detail.files[fileIndex + 1].depotPath) : undefined}
+              fileSource={file && fileItem ? {kind:"revision",path:file,revision:fileItem.rev} : undefined}
               diff={diff}
               error={diffError}
               onRetry={() => retryDiff(value => value + 1)}

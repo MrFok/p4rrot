@@ -2,11 +2,15 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { p4ComparisonDiff } from "@/lib/p4-comparison";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { P4Diff } from "./p4-diff";
 import { setLanguagePreference, t } from "@/i18n";
 
+vi.mock("./p4-image-diff", () => ({ P4ImageDiff: () => <div>Image comparison</div> }));
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ connection: null }) }));
 vi.mock("@/state/workspace-context", () => ({
+  useWorkspacePick: () => ({ prefs: { diffSplit: false, diffIgnoreWhitespace: true } }),
   useWorkspaceSelect: (select: (state: object) => unknown) =>
     select({ prefs: { diffSplit: false, diffIgnoreWhitespace: true } }),
 }));
@@ -43,5 +47,59 @@ it("shows the workspace preview status in the current app language", async () =>
   } finally {
     await act(async () => root.unmount());
     setLanguagePreference("system");
+  }
+});
+
+it("distinguishes identical, truncated, image and binary previews", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  setLanguagePreference("en");
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  async function render(path: string, binary: boolean, truncated = false) {
+    await act(async () => root.render(<TooltipProvider><P4Diff loading={false} empty="None" fileSource={{ kind: "opened", path }}
+      diff={{ path, binary, oldPath: null, truncated, lines: [] }} /></TooltipProvider>));
+  }
+  try {
+    await render("file.txt", false);
+    expect(node.textContent).toContain(t("p4.noTextDifferences"));
+    expect(node.querySelector('[aria-label="Compact"]')).not.toBeNull();
+    await render("file.bin", true);
+    expect(node.textContent).toContain(t("p4.binaryFile"));
+    expect(node.querySelector('[aria-label="Compact"]')).toBeNull();
+    await render("file.png", true, true);
+    expect(node.textContent).toContain("Image comparison");
+    expect(node.querySelector('[role="alert"]')?.textContent).toContain("incomplete");
+    expect(node.querySelector('[aria-label="Compact"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("keeps revision captions and reveals only available context between distant patches", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  setLanguagePreference("en");
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const lines = Array.from({ length: 3000 }, (_, i) => "context-" + i);
+  const before = lines.join("\n");
+  lines[10] = "first edit";
+  lines[2900] = "second edit";
+  const diff = p4ComparisonDiff({ kind: "text", path: "file.txt", before, after: lines.join("\n") });
+  try {
+    await act(async () => root.render(<TooltipProvider><P4Diff loading={false} empty="None" diff={diff} captions={["#2", "#8"]} /></TooltipProvider>));
+    node.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!.scrollTo = vi.fn();
+    await act(async () => node.querySelector<HTMLButtonElement>('[aria-label="Compact"]')!.click());
+    expect(node.textContent).toContain("#2");
+    expect(node.textContent).toContain("#8");
+    expect(node.textContent).toContain("Hunk 1 of 2");
+    expect(node.textContent).not.toContain("context-12");
+    await act(async () => node.querySelectorAll<HTMLButtonElement>("pre button")[1].click());
+    expect(node.textContent).toContain("context-12");
+    await act(async () => node.querySelector<HTMLButtonElement>('[aria-label="Next hunk"]')!.click());
+    expect(node.textContent).toContain("Hunk 2 of 2");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
   }
 });
