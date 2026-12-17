@@ -63,10 +63,11 @@ it("navigates aligned hunks across view switches and continues at file boundarie
   expect(viewport.scrollTop).toBe(0);
   expect(document.activeElement).toBe(control("Expand all 11 hidden lines"));
   await key(document.activeElement!);
-  expect(viewport.scrollTop).toBe(24 * 20);
+  const lineHeight = parseFloat(viewport.querySelector("pre")!.style.lineHeight);
+  expect(viewport.scrollTop).toBe(24 * lineHeight);
   expect(container.textContent).toContain("Hunk 2 of 2");
   await render(false);
-  expect(container.querySelector('[data-slot="scroll-area-viewport"]')?.scrollTop).toBe(34 * 21);
+  expect(container.querySelector('[data-slot="scroll-area-viewport"]')?.scrollTop).toBe(34 * lineHeight);
   await render(true);
   expect(container.textContent).toContain("Hunk 2 of 2");
   await key(document.body);
@@ -110,7 +111,7 @@ it("anchors the first change when a leading divider is replaced by its full rang
   const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
   expect(control("Expand 20 lines below")).toBeNull();
   await act(async () => control("Expand all 32 hidden lines").click());
-  expect(viewport.scrollTop).toBe(31 * 20);
+  expect(viewport.scrollTop).toBe(31 * parseFloat(viewport.querySelector("pre")!.style.lineHeight));
   expect(container.textContent).toContain("line-1");
   expect(container.querySelector("pre button")).toBeNull();
 });

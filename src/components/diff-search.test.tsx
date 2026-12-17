@@ -86,7 +86,7 @@ it("keeps a compact search hit visible while expanding the context on either sid
     expect(viewport.querySelectorAll('[aria-label="Expand all 48 hidden lines"]')).toHaveLength(2);
     await act(async () => viewport.querySelector<HTMLButtonElement>('[aria-label="Expand 20 lines above"]')!.click());
     await act(async () => viewport.querySelectorAll<HTMLButtonElement>('[aria-label="Expand 20 lines below"]')[1].click());
-    expect(viewport.scrollTop).toBe(20 * 20);
+    expect(viewport.scrollTop).toBe(20 * parseFloat(viewport.querySelector("pre")!.style.lineHeight));
     expect(viewport.textContent).toContain("text-30");
     expect(viewport.textContent).toContain("text-70");
     expect(viewport.querySelector("mark")?.textContent).toBe("needle");
