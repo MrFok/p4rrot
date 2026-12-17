@@ -27,10 +27,27 @@ function summarize(changes: ChangeSummary[]) {
   });
 }
 
+export function rememberDetail(viewed: ChangeSummary[] = [], detail: ChangeSummary) {
+  return summarize([detail, ...viewed.filter(row => row.id !== detail.id)]);
+}
+
+export function offlineSnapshot(changes: OfflineChanges, viewed: ChangeSummary[] = []) {
+  const details = new Map(viewed.map(row => [row.id, row]));
+  const submitted = changes.submitted.slice(0, maxChanges).map(row => {
+    const detail = details.get(row.id);
+    return detail?.files.length ? { ...row, files: detail.files } : row;
+  });
+  return { pending: summarize(changes.pending), submitted: summarize(submitted) };
+}
+
+function historyOwner(root: string) {
+  return localStorage.getItem("p4rrot.owner." + normalizeRepoPath(root));
+}
+
 export function saveOfflineHistory(root: string, changes: OfflineChanges) {
-  const saved = { pending: summarize(changes.pending), submitted: summarize(changes.submitted) };
+  const saved = offlineSnapshot(changes);
   const [key, ...aliases] = rootKeys(prefix, root);
-  localStorage.setItem(key, JSON.stringify(saved));
+  localStorage.setItem(key, JSON.stringify({ ...saved, owner: historyOwner(root) }));
   for (const alias of aliases) localStorage.removeItem(alias);
   return saved;
 }
@@ -46,7 +63,8 @@ export function loadOfflineHistory(root: string): OfflineChanges | null {
   try {
     const raw = rootKeys(prefix, root).map(key => localStorage.getItem(key)).find(value => value !== null);
     const data = JSON.parse(raw ?? "null");
-    return validList(data?.pending) && validList(data?.submitted) ? data : null;
+    if ((data?.owner ?? null) !== historyOwner(root)) return null;
+    return validList(data?.pending) && validList(data?.submitted) ? offlineSnapshot(data) : null;
   } catch {
     return null;
   }

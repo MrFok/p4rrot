@@ -3,6 +3,7 @@ import { act, useContext, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { p4Api } from "@/lib/p4";
+import { loadOfflineHistory, saveOfflineHistory } from "@/lib/p4-offline-history";
 import { defaultPrefs } from "@/lib/prefs";
 import type { P4Changelist } from "@/types/p4";
 import { P4Provider, useP4 } from "./p4-context";
@@ -92,4 +93,27 @@ it("recognizes legacy Windows offline flags and expires every alias on reconnect
   await act(async () => state.reconnectAndReview());
   expect(state.offline).toBe(false);
   expect(Object.keys(localStorage).filter(key => /^p4rrot\.(offline|history)\./.test(key))).toEqual([]);
+});
+
+it("keeps viewed paths when empty submitted rows reload and history is saved", async () => {
+  const changes = ["42", "41"].map((id): P4Changelist => ({
+    id, user: "alice", client: "example", status: "submitted", description: "update",
+    time: 0, shelved: false, stream: null, shelvedStream: null, files: [],
+  }));
+  vi.spyOn(p4Api, "submitted").mockResolvedValue({ changes, hasMore: false, scannedThrough: null });
+  const describe = vi.spyOn(p4Api, "describe").mockImplementation(async (_, id) => ({
+    change: { ...changes.find(row => row.id === id)!, files: [{ depotPath: "//depot/" + id, localPath: "",
+      action: "edit", rev: "1", shelved: false, binary: false, status: "", detail: "" }] }, diffs: [],
+  }));
+  await render();
+  await act(async () => state.loadSubmitted());
+  await act(async () => state.selectSubmitted("42"));
+  await act(async () => state.selectSubmitted("41"));
+  await act(async () => state.loadSubmitted());
+  await act(async () => state.workOffline());
+  const snapshot = state.cachedChanges!;
+  expect(snapshot.submitted.flatMap(row => row.files)).toEqual([{ depotPath: "//depot/42" }, { depotPath: "//depot/41" }]);
+  saveOfflineHistory(tab.path, snapshot);
+  expect(loadOfflineHistory(tab.path)).toEqual(snapshot);
+  expect(describe).toHaveBeenCalledTimes(2);
 });

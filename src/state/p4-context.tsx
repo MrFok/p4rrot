@@ -1,4 +1,4 @@
-import { forgetOfflineHistory } from "@/lib/p4-offline-history";
+import { forgetOfflineHistory, offlineSnapshot, rememberDetail, type OfflineChanges } from "@/lib/p4-offline-history";
 import { errorCode } from "@/lib/native-error";
 import { useActivityActions } from "./activity-context";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
@@ -78,7 +78,11 @@ class LoginCancelled extends Error {
   }
 }
 
-type Session = P4Session & { submittedError?: string | null; submittedDetailError?: string | null };
+type Session = P4Session & {
+  viewed?: OfflineChanges["submitted"];
+  submittedError?: string | null;
+  submittedDetailError?: string | null;
+};
 
 interface P4ContextValue {
   submittedError: string | null;
@@ -86,7 +90,7 @@ interface P4ContextValue {
   offline: boolean;
   workOffline: () => void;
   reconnectAndReview: () => void;
-  cachedChanges: { pending: P4Changelist[]; submitted: P4Changelist[] } | null;
+  cachedChanges: OfflineChanges | null;
   specs: P4SpecActions;
   streamSpecs: P4StreamSpecActions;
   openIntegration: (initial?: P4IntegrationInitial) => void;
@@ -291,7 +295,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     if (offline) reviewAfterOpen.current.delete(workspaceId);
   }, [workspaceId, offline]);
-  const cachedChanges = offline && session?.tabId === workspaceId ? session : null;
+  const cachedChanges = useMemo(() => offline && session?.tabId === workspaceId &&
+    sameRepoPath(session.connection.root, workspaceRoot) ? offlineSnapshot(session, session.viewed) : null,
+  [offline, session, workspaceId, workspaceRoot]);
   const visibleSession = usableP4Session(session, activePerforceId, loading, error?.message ?? null);
   const submittedLoading = submittedBusy.has(`${activePerforceId}:list`) || submittedBusy.has(`${activePerforceId}:detail`);
   const [attempt, setAttempt] = useState(0);
@@ -1575,8 +1581,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const current = sessionRef.current;
     if (!current) throw new Error(t("p4-operations.connectionRequired"));
     const described = await guard(current.connection, () => p4Api.describe(current.connection, id));
+    updateSession(current.tabId, value => sameP4Connection(value.connection, current.connection)
+      ? { ...value, viewed: rememberDetail(value.viewed, described.change) } : value);
     return described.change;
-  }, [guard]);
+  }, [guard, updateSession]);
 
   const selectSubmitted = useCallback(
     async (id: string) => {
@@ -1595,6 +1603,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         updateSession(current.tabId, (value) => ({ ...value,
           selectedSubmitted: id,
           submittedDetail: described.change,
+          viewed: rememberDetail(value.viewed, described.change),
           submittedDiffs: [],
         }));
       } catch (caught) {
