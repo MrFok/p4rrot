@@ -8,11 +8,13 @@ mod history;
 mod images;
 pub use external::external_file_pair;
 mod integration;
+mod jobs;
 pub use history::{annotate, compare_files, P4BlameLine, P4CompareRequest, P4Comparison};
 pub use images::{image_pair, P4FileSource};
 pub use integration::{
     apply_integration, preview_integration, P4IntegrationPreview, P4IntegrationRequest,
 };
+pub use jobs::{change_jobs, search_jobs, P4ChangeJobs, P4JobEdit, P4JobPage};
 mod offline;
 pub use offline::{offline_edit, offline_list};
 mod operations;

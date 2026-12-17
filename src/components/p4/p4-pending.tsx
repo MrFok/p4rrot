@@ -105,6 +105,8 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   function openChangeDialog(change: P4Changelist, mode: ChangeDialogRequest["mode"]) {
     setChangeDialog({
       id: change.id,
+      connection: p4.connection,
+      savedDescription: change.description,
       description: pendingChangeDescription(p4, change.id),
       mode,
     });
@@ -112,7 +114,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
 
   useEffect(() => onWorkspaceAction("submit", () => {
     if (!p4.busy && selected && (selected.files.length || selected.stream)) {
-      setChangeDialog({ id: selected.id, description: pendingChangeDescription(p4, selected.id), mode: "submit" });
+      setChangeDialog({ id: selected.id, connection: p4.connection, savedDescription: selected.description, description: pendingChangeDescription(p4, selected.id), mode: "submit" });
     }
   }), [p4, selected]);
 
@@ -638,7 +640,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
       )}
       {streamDiff ? <P4StreamDiffDialog target={streamDiff} onClose={() => setStreamDiff(null)} /> : null}
 
-      {changeDialog ? (
+      {changeDialog && changeDialog.connection && JSON.stringify(changeDialog.connection) === connectionKey ? (
         <P4ChangeDialog
           key={`${changeDialog.mode}:${changeDialog.id}`}
           request={changeDialog}
@@ -649,10 +651,10 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
           onManageShelf={() => {p4.selectChange(changeDialog.id); setChangeDialog(null); setDeletingShelf(true);}}
           available={!!dialogChange}
           busy={p4.busy}
-          onConfirm={(description) => changeDialog.mode === "submit"
-            ? p4.submitChange(changeDialog.id, description)
-            : changeDialog.mode === "submitShelf" ? p4.submitShelf(changeDialog.id, description)
-            : p4.saveChange(changeDialog.id, description)}
+          onConfirm={(description, jobs) => changeDialog.mode === "submit"
+            ? p4.submitChange(changeDialog.id, description, jobs)
+            : changeDialog.mode === "submitShelf" ? p4.submitShelf(changeDialog.id, description, jobs)
+            : p4.saveChange(changeDialog.id, description, jobs)}
           onClose={() => setChangeDialog(null)}
         />
       ) : null}

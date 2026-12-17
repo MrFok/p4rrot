@@ -12,6 +12,27 @@ export interface P4Connection {
   server: string;
 }
 
+export interface P4JobLink {
+  id: string;
+  status: string;
+}
+
+export interface P4JobEdit {
+  fingerprint: string;
+  links: P4JobLink[];
+}
+
+export interface P4ChangeJobs extends P4JobEdit {
+  description: string;
+  statuses: string[];
+  defaultStatus: string | null;
+}
+
+export interface P4JobPage {
+  jobs: (P4JobLink & { description: string })[];
+  more: boolean;
+}
+
 export interface P4StatusFlags {
   stale?: boolean;
   conflict?: boolean;

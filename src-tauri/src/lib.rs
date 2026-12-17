@@ -1993,12 +1993,26 @@ async fn p4_save_workspace(
 }
 
 #[tauri::command]
+async fn p4_change_jobs(
+    connection: p4::P4Connection,
+    change_id: String,
+) -> AppResult<p4::P4ChangeJobs> {
+    blocking(move || p4::change_jobs(&connection, &change_id)).await
+}
+
+#[tauri::command]
+async fn p4_search_jobs(connection: p4::P4Connection, query: String) -> AppResult<p4::P4JobPage> {
+    blocking(move || p4::search_jobs(&connection, &query)).await
+}
+
+#[tauri::command]
 async fn p4_submit(
     connection: p4::P4Connection,
     change_id: String,
     description: String,
+    jobs: Option<p4::P4JobEdit>,
 ) -> AppResult<()> {
-    blocking(move || p4::submit(&connection, &change_id, &description)).await
+    blocking(move || p4::submit(&connection, &change_id, &description, jobs.as_ref())).await
 }
 
 #[tauri::command]
@@ -2006,8 +2020,9 @@ async fn p4_save_change(
     connection: p4::P4Connection,
     change_id: String,
     description: String,
+    jobs: Option<p4::P4JobEdit>,
 ) -> AppResult<String> {
-    blocking(move || p4::save_change(&connection, &change_id, &description)).await
+    blocking(move || p4::save_change(&connection, &change_id, &description, jobs.as_ref())).await
 }
 
 #[tauri::command]
@@ -2920,6 +2935,8 @@ pub fn run() {
             p4_preview_label_tag,
             p4_apply_label_tag,
             p4_apply_switch,
+            p4_change_jobs,
+            p4_search_jobs,
             p4_submit,
             p4_save_change,
             p4_new_change,

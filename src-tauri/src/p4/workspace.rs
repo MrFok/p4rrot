@@ -810,11 +810,15 @@ pub(super) fn workspace_directory_path(root: &Path, directory: PathBuf) -> AppRe
     Ok(dir)
 }
 
-pub fn submit(connection: &P4Connection, change_id: &str, description: &str) -> AppResult<()> {
+pub fn submit(
+    connection: &P4Connection,
+    change_id: &str,
+    description: &str,
+    jobs: Option<&super::P4JobEdit>,
+) -> AppResult<()> {
     require_description(description)?;
     let env = env_for(connection);
-    let (spec, fix_statuses) = change_spec(&env, change_id)?;
-    let spec = set_description(&spec, description);
+    let (spec, fix_statuses) = change_spec(connection, change_id, description, jobs)?;
     let args: &[&str] = if fix_statuses {
         &["submit", "-s", "-i"]
     } else {
@@ -828,11 +832,11 @@ pub fn save_change(
     connection: &P4Connection,
     change_id: &str,
     description: &str,
+    jobs: Option<&super::P4JobEdit>,
 ) -> AppResult<String> {
     require_description(description)?;
     let env = env_for(connection);
-    let (spec, fix_statuses) = change_spec(&env, change_id)?;
-    let spec = set_description(&spec, description);
+    let (spec, fix_statuses) = change_spec(connection, change_id, description, jobs)?;
     let args: &[&str] = if fix_statuses {
         &["change", "-s", "-i"]
     } else {
@@ -977,6 +981,7 @@ pub fn submit_shelf(
     connection: &P4Connection,
     change_id: &str,
     description: &str,
+    jobs: Option<&super::P4JobEdit>,
 ) -> AppResult<()> {
     require_description(description)?;
     let id = require_numbered(change_id)?;
@@ -988,7 +993,7 @@ pub fn submit_shelf(
             AppError::msg("Choose your own pending shelved changelist in this workspace.")
         })?;
     validate_shelf_submission(connection, change)?;
-    save_change(connection, &id, description)?;
+    save_change(connection, &id, description, jobs)?;
     run_ok(&env_for(connection), &["submit", "-e", &id], None)?;
     Ok(())
 }
@@ -2190,14 +2195,27 @@ pub(super) fn update_config_file(root: &Path, env: &P4Env) -> AppResult<()> {
     Ok(())
 }
 
-fn change_spec(env: &P4Env, change_id: &str) -> AppResult<(String, bool)> {
-    if change_id.is_empty() || change_id == "default" || change_id == "new" {
+fn change_spec(
+    connection: &P4Connection,
+    change_id: &str,
+    description: &str,
+    jobs: Option<&super::P4JobEdit>,
+) -> AppResult<(String, bool)> {
+    let env = &env_for(connection);
+    let (spec, fix_statuses) = if let Some(edit) = jobs {
+        let spec = super::jobs::edited_form(connection, change_id, edit)?;
+        if super::jobs::form_description(&spec) == description {
+            return Ok((spec, true));
+        }
+        (spec, true)
+    } else if change_id.is_empty() || change_id == "default" || change_id == "new" {
         // A new -s form marks JobView suggestions as ignore. Keep the native
         // default form until a numbered changelist has explicit fix records.
-        Ok((run_ok(env, &["change", "-o"], None)?, false))
+        (run_ok(env, &["change", "-o"], None)?, false)
     } else {
-        Ok((run_ok(env, &["change", "-s", "-o", change_id], None)?, true))
-    }
+        (run_ok(env, &["change", "-s", "-o", change_id], None)?, true)
+    };
+    Ok((set_description(&spec, description), fix_statuses))
 }
 
 const MAX_PREVIEW_BYTES: usize = 2_000_000;

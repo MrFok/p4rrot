@@ -17,6 +17,9 @@ import type {
   P4SwitchRequest,
   P4WorkspaceSettings,
   P4ChangePage,
+  P4ChangeJobs,
+  P4JobEdit,
+  P4JobPage,
   P4Changelist,
   P4CheckedConnection,
   P4Connection,
@@ -176,10 +179,14 @@ export const p4Api = {
   workspaceSettings: (connection: P4Connection) => call<P4WorkspaceSettings>("p4_workspace_settings", {connection}),
   saveWorkspace: (connection: P4Connection, edit: P4WorkspaceEdit, fingerprint: string) =>
     call<P4Connection>("p4_save_workspace", { connection, edit, fingerprint }),
-  submit: (connection: P4Connection, changeId: string, description: string) =>
-    call<void>("p4_submit", { connection, changeId, description }),
-  saveChange: (connection: P4Connection, changeId: string, description: string) =>
-    call<string>("p4_save_change", { connection, changeId, description }),
+  changeJobs: (connection: P4Connection, changeId: string) =>
+    call<P4ChangeJobs>("p4_change_jobs", { connection, changeId }),
+  searchJobs: (connection: P4Connection, query: string) =>
+    call<P4JobPage>("p4_search_jobs", { connection, query }),
+  submit: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>
+    call<void>("p4_submit", { connection, changeId, description, jobs }),
+  saveChange: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>
+    call<string>("p4_save_change", { connection, changeId, description, jobs }),
   newChange: (connection: P4Connection, description: string) =>
     call<string>("p4_new_change", { connection, description }),
   deleteChange: (connection: P4Connection, changeId: string) =>
@@ -191,7 +198,8 @@ export const p4Api = {
   revert: (connection: P4Connection, files: string[], wipe?: string[]) =>
     call<void>("p4_revert", { connection, files, wipe: wipe ?? null }),
   revertUnchanged: (connection: P4Connection, scope: {changeId?:string; paths?:string[]} = {}) => call<void>("p4_revert_unchanged", { connection, changeId:scope.changeId ?? null, paths:scope.paths ?? [] }),
-  submitShelf: (connection: P4Connection, changeId: string, description: string) => call<void>("p4_submit_shelf", {connection, changeId, description}),
+  submitShelf: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>
+    call<void>("p4_submit_shelf", { connection, changeId, description, jobs }),
   shelve: (connection: P4Connection, changeId: string, files?: string[], force = false) =>
     call<void>("p4_shelve", { connection, changeId, files: files ?? null, force }),
   deleteShelf: (connection: P4Connection, changeId: string) =>
