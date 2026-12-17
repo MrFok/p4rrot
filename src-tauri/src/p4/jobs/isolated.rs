@@ -37,7 +37,7 @@ pub(in crate::p4) fn check_jobs(connection: &P4Connection) {
     let detail = job_detail(connection, issue).unwrap();
     assert_eq!(detail.description, "Synthetic link");
     assert_eq!(detail.user, "sample");
-    assert_eq!(job_changes(connection, issue).unwrap(), [id.clone()]);
+    assert_eq!(job_changes(connection, issue).unwrap(), [id.as_str()]);
     assert!(job_detail(connection, "missing-541").is_err());
     assert_eq!(saved.description, "Linked");
     assert_eq!(status(), "open");

@@ -96,16 +96,25 @@ it("searches on Enter without submitting and confirms only the reviewed fixes", 
   await act(async () => { input.dispatchEvent(key); });
   expect(key.defaultPrevented).toBe(true);
   expect(api.searchJobs).toHaveBeenLastCalledWith(connection, "issue-12");
-  await click("Link");
-  expect(button("Status on submit for issue-12").textContent).toContain("verified");
-  await chooseChoice(button("Status on submit for issue-12"), "resolved");
+  await click("Link issue-12");
+  await chooseChoice(button("Keep current status"), "resolved");
   expect(confirm).not.toHaveBeenCalled();
   await click("Submit changelist");
   expect(confirm).toHaveBeenCalledWith("Fixture", { fingerprint: "snapshot", links: [
-    { id: "issue-11", status: "same" }, { id: "issue-12", status: "resolved" },
+    { id: "issue-11", status: "resolved" }, { id: "issue-12", status: "resolved" },
   ] });
   expect(close).toHaveBeenCalledOnce();
   expect(localStorage.length).toBe(0);
+});
+
+it("preserves mixed server statuses until a shared status is explicitly chosen", async () => {
+  const links = [{ id: "issue-11", status: "same" }, { id: "issue-12", status: "active" }];
+  api.changeJobs.mockResolvedValueOnce({ description: "Fixture", fingerprint: "v1", links,
+    statuses: ["active", "resolved", "same"], defaultStatus: "resolved" });
+  await open({ mode: "edit" });
+  expect(button("Mixed — choose for all")).toBeTruthy();
+  await click("Save");
+  expect(confirm).toHaveBeenCalledWith("Fixture", { fingerprint: "v1", links });
 });
 
 it("discards removals and default changes on cancel", async () => {
@@ -127,9 +136,9 @@ it("remembers the new-link default for this connection only after successful sav
   await click("Save");
   expect(localStorage.length).toBe(1);
   await open({ id: "43" });
-  await click("Browse jobs");
-  await click("Link");
   await click("Unlink issue-11");
+  await click("Browse jobs");
+  await click("Link issue-12");
   await click("Submit changelist");
   expect(confirm).toHaveBeenLastCalledWith("Fixture", { fingerprint: "snapshot", links: [{ id: "issue-12", status: "active" }] });
   await open({ id: "44", connection: { ...connection, client: "other" } });

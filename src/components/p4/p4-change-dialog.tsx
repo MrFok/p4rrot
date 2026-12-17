@@ -95,7 +95,7 @@ export function P4ChangeDialog({
             <Textarea
               id={descriptionId}
               autoFocus
-              className="min-h-32 max-h-64"
+              className="min-h-32 max-h-64 [@media(max-height:700px)]:min-h-16"
               value={description}
               disabled={blocked}
               readOnly={!!connection && !jobs.draft}
@@ -111,7 +111,7 @@ export function P4ChangeDialog({
           {submittingShelf && (openedCount > 0 || openedStream) ? <p role="alert" className="text-xs text-muted-foreground">{t("p4.changeDialog.submitShelfOpened")}</p> : null}
           {!available ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.unavailable")}</p> : null}
           {failed ? <p role="alert" className="text-sm text-destructive">{t("p4.changeDialog.failed")}</p> : null}
-          <DialogFooter>
+          <DialogFooter className="sticky -bottom-4 z-10 bg-popover">
             <Button variant="outline" disabled={working} onClick={onClose}>{t("p4.cancel")}</Button>
             <Button type="submit" disabled={blocked || !canConfirm}>
               {working ? <Loader2Icon className="animate-spin" /> : null}

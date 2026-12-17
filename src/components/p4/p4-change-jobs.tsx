@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SearchIcon, XIcon } from "lucide-react";
+import { SearchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { Input } from "@/components/ui/input";
@@ -58,6 +58,8 @@ export function ChangeJobs({
 }) {
   const { t } = useTranslation();
   const defaultId = useId();
+  const statusId = useId();
+  const [override, setOverride] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<P4JobPage | null>(null);
@@ -66,7 +68,9 @@ export function ChangeJobs({
   const { links, statuses, preference, defaultStatus } = draft;
   const selected = new Set(links.map(link => link.id));
   const options = statuses.map(value => ({ value, label: value === "same" ? t("p4.jobs.same") : value }));
-  const newStatus = preference || defaultStatus;
+  const mixed = links.some(link => link.status !== links[0].status);
+  const status = mixed ? "" : links[0]?.status || override || preference || defaultStatus || "";
+  const newStatus = statuses.includes(status) ? status : "";
 
   async function search() {
     if (loading || disabled) return;
@@ -95,36 +99,20 @@ export function ChangeJobs({
       </div>
       {links.length > 0 && (
         <div className="grid gap-1">
-          <span className="text-muted-foreground">{t("p4.jobs.onSubmit")}</span>
           <div className="grid max-h-32 gap-1 overflow-y-auto">
             {links.map(link => (
-              <div key={link.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
+              <div key={link.id} className="flex min-w-0 items-center justify-between gap-2">
                 <JobKey connection={connection} id={link.id} disabled={disabled} />
-                <ChoiceSelect
-                  aria-label={t("p4.jobs.status", { id: link.id })}
-                  disabled={disabled || !options.length}
-                  value={link.status}
-                  options={statuses.includes(link.status) ? options : [{ value: link.status, label: link.status }, ...options]}
-                  onValueChange={status => onChange({ ...draft, links: links.map(item => item.id === link.id ? { ...item, status } : item) })}
-                />
-                <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={t("p4.jobs.remove", { id: link.id })}
+                {mixed && <span className="ml-auto text-muted-foreground">{link.status === "same" ? t("p4.jobs.same") : link.status}</span>}
+                <Button variant="ghost" size="xs" disabled={disabled} aria-label={t("p4.jobs.remove", { id: link.id })}
                   onClick={() => onChange({ ...draft, links: links.filter(item => item.id !== link.id) })}>
-                  <XIcon />
+                  {t("p4.jobs.unlink")}
                 </Button>
               </div>
             ))}
           </div>
         </div>
       )}
-      {(browsing || links.length > 0) && (options.length ? (
-        <div className="grid grid-cols-2 items-center gap-2">
-          <label htmlFor={defaultId} className="text-muted-foreground">{t("p4.jobs.default")}</label>
-          <ChoiceSelect id={defaultId} disabled={disabled} value={preference}
-            options={[{ value: "", label: defaultStatus ? t("p4.jobs.server", { status: defaultStatus }) : t("p4.jobs.choose") }, ...options]}
-            onValueChange={value => onChange({ ...draft, preference: value })}
-          />
-        </div>
-      ) : <p className="text-muted-foreground">{t("p4.jobs.noStatuses")}</p>)}
       {browsing && (
         <>
           <div className="flex items-center gap-2">
@@ -154,6 +142,7 @@ export function ChangeJobs({
                     <p className="truncate text-muted-foreground" title={job.description}>{job.description}</p>
                   </div>
                   <Button size="xs" variant="outline" disabled={disabled || !newStatus || selected.has(job.id)}
+                    aria-label={selected.has(job.id) ? undefined : t("p4.jobs.linkJob", { id: job.id })}
                     onClick={() => newStatus && onChange({ ...draft, links: [...links, { id: job.id, status: newStatus }] })}>
                     {t(selected.has(job.id) ? "p4.jobs.linked" : "p4.jobs.link")}
                   </Button>
@@ -164,6 +153,27 @@ export function ChangeJobs({
           )}
         </>
       )}
+      {(browsing || links.length > 0) && (options.length ? (
+        <div className="grid grid-cols-2 gap-3 border-t pt-3">
+          <div className="grid min-w-0 content-end gap-1.5">
+            <label htmlFor={statusId}>{t("p4.jobs.onSubmit")}</label>
+            <ChoiceSelect id={statusId} disabled={disabled} value={status} options={options}
+              placeholder={mixed ? t("p4.jobs.mixed") : status || t("p4.jobs.choose")}
+              onValueChange={value => {
+                setOverride(value);
+                onChange({ ...draft, links: links.map(link => ({ ...link, status: value })) });
+              }}
+            />
+          </div>
+          <div className="grid min-w-0 content-end gap-1.5">
+            <label htmlFor={defaultId}>{t("p4.jobs.default")}</label>
+            <ChoiceSelect id={defaultId} disabled={disabled} value={preference}
+              options={[{ value: "", label: defaultStatus ? t("p4.jobs.server", { status: defaultStatus }) : t("p4.jobs.choose") }, ...options]}
+              onValueChange={value => onChange({ ...draft, preference: value })}
+            />
+          </div>
+        </div>
+      ) : <p className="text-muted-foreground">{t("p4.jobs.noStatuses")}</p>)}
     </section>
   );
 }
