@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
+import { CodeFontContext } from "@/lib/code-font";
 import { DiffCode } from "./diff-code";
 
 let root: Root, container: HTMLDivElement;
@@ -34,6 +35,10 @@ async function key(target: EventTarget, key = "ArrowDown") {
   return event.defaultPrevented;
 }
 
+function control(label: string) {
+  return container.querySelector<HTMLButtonElement>(`pre button[aria-label="${label}"]`)!;
+}
+
 it("navigates aligned hunks across view switches and continues at file boundaries", async () => {
   const next = vi.fn(), prev = vi.fn();
   const render = (compact: boolean) => act(async () => root.render(
@@ -48,10 +53,17 @@ it("navigates aligned hunks across view switches and continues at file boundarie
   await key(document.body, "ArrowUp");
   expect(prev).toHaveBeenCalledOnce();
   expect(container.textContent).not.toContain("line-12");
-  await act(async () => container.querySelector<HTMLButtonElement>("pre button")!.click());
+  expect(container.textContent).toContain("31 unchanged lines hidden");
+  const below = control("Expand 20 lines below");
+  Object.defineProperty(viewport, "clientHeight", { value: 500 });
+  below.focus();
+  await act(async () => below.click());
   expect(container.textContent).toContain("line-12");
   expect(container.textContent).not.toContain("line-29");
-  await key(document.body);
+  expect(viewport.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(control("Expand all 11 hidden lines"));
+  await key(document.activeElement!);
+  expect(viewport.scrollTop).toBe(24 * 20);
   expect(container.textContent).toContain("Hunk 2 of 2");
   await render(false);
   expect(container.querySelector('[data-slot="scroll-area-viewport"]')?.scrollTop).toBe(34 * 21);
@@ -59,6 +71,48 @@ it("navigates aligned hunks across view switches and continues at file boundarie
   expect(container.textContent).toContain("Hunk 2 of 2");
   await key(document.body);
   expect(next).toHaveBeenCalledOnce();
+});
+
+it("reveals context above the lower change and keeps its offset with a custom font", async () => {
+  const render = (file: typeof diff) => act(async () => root.render(
+    <CodeFontContext.Provider value={{ codeFontFamily: "Consolas", codeFontSize: 17 }}>
+      <DiffCode diff={file} compact />
+    </CodeFontContext.Provider>
+  ));
+  await render(diff);
+  const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  viewport.scrollTop = 7;
+  viewport.scrollLeft = 40;
+  const above = control("Expand 20 lines above");
+  above.focus();
+  await act(async () => above.click());
+  expect(viewport.scrollTop).toBe(7 + 20 * 25);
+  expect(viewport.scrollLeft).toBe(40);
+  expect(document.activeElement).toBe(viewport);
+  expect(container.textContent).toContain("line-13");
+  expect(container.textContent).not.toContain("line-12");
+  expect(container.textContent).toContain("11 unchanged lines hidden");
+  viewport.scrollTop = 0;
+  const all = control("Expand all 11 hidden lines");
+  all.focus();
+  await act(async () => all.click());
+  expect(container.textContent).toContain("line-12");
+  expect(container.querySelector("pre button")).toBeNull();
+  expect(document.activeElement).toBe(viewport);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("truncated");
+  await render({ ...diff, lines: diff.lines.slice(), truncated: false });
+  expect(container.textContent).toContain("31 unchanged lines hidden");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("anchors the first change when a leading divider is replaced by its full range", async () => {
+  await act(async () => root.render(<DiffCode compact diff={{ ...diff, lines: diff.lines.slice(1) }} />));
+  const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  expect(control("Expand 20 lines below")).toBeNull();
+  await act(async () => control("Expand all 32 hidden lines").click());
+  expect(viewport.scrollTop).toBe(31 * 20);
+  expect(container.textContent).toContain("line-1");
+  expect(container.querySelector("pre button")).toBeNull();
 });
 
 it("ignores input, menus, other dialogs and ambiguous review scopes", async () => {

@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { ArrowDownFromLineIcon, ArrowUpFromLineIcon, UnfoldVerticalIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DiffReview } from "@/components/diff-review";
-import { diffChunks, type ReviewRow } from "@/lib/diff-chunks";
+import { CONTEXT_STEP, diffChunks, expandContext, type ExpandDirection, type ReviewRow } from "@/lib/diff-chunks";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -70,7 +71,7 @@ export const DiffCode = memo(function DiffCode({
   onPrevFile?: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const formatNumber = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? "en").format(value);
+  const formatNumber = useMemo(() => new Intl.NumberFormat(i18n.resolvedLanguage ?? "en").format, [i18n.resolvedLanguage]);
   const { style, rowHeight } = useCodeFont();
   const search = useDiffSearch();
   const lineSpans = useMemo(() => diffLineSpans(diff.lines), [diff]);
@@ -85,7 +86,9 @@ export const DiffCode = memo(function DiffCode({
   );
   const hunks = useMemo(() => hunkChanges(diff.lines), [diff]);
   const reviewable = compact !== undefined;
-  const [expanded, setExpanded] = useState(new Map<number, number>());
+  const [expansion, setExpansion] = useState<{ diff: FileDiff; ranges: Map<number, number> } | null>(null);
+  const expanded = expansion?.diff === diff ? expansion.ranges : undefined;
+  const pendingExpansion = useRef<{ top: number; focus: boolean; gap: number; direction: ExpandDirection } | null>(null);
   const match = compact ? search?.active?.line : undefined;
   const chunks = useMemo(() => reviewable ? diffChunks(diff, expanded, match) : null, [diff, expanded, match, reviewable]);
   const pairs = useMemo(() => compact ? chunks?.rows : split ? chunks?.full ?? splitRows(diff.lines) : null, [chunks, compact, diff, split]);
@@ -128,6 +131,20 @@ export const DiffCode = memo(function DiffCode({
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;
+
+  useLayoutEffect(() => {
+    const pending = pendingExpansion.current;
+    pendingExpansion.current = null;
+    if (!pending || !viewport || !compact) return;
+    viewport.scrollTop = pending.top;
+    if (!pending.focus) return;
+    const divider = viewport.querySelector<HTMLElement>(`[data-gap="${pending.gap}"]`);
+    const button = divider?.querySelector<HTMLButtonElement>(`[data-expand="${pending.direction}"]`)
+      ?? divider?.querySelector<HTMLButtonElement>('[data-expand="all"]');
+    const top = pending.gap * rowHeight - viewport.scrollTop;
+    const visible = top >= 0 && top + rowHeight <= viewport.clientHeight;
+    (visible && button ? button : viewport).focus({ preventScroll: true });
+  }, [compact, expanded, rowHeight, viewport]);
 
   useLayoutEffect(() => {
     pendingJump.current = matchId === undefined ? null : "requested";
@@ -357,11 +374,50 @@ export const DiffCode = memo(function DiffCode({
 
   function splitRow(row: ReviewRow, key: number) {
     if (row.kind === "gap") {
-      const count = Math.min(row.count, 20);
-      return <button type="button" key={key} style={{ height: rowHeight }} className="block w-full bg-muted/50 text-center font-sans text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-        onClick={() => setExpanded(current => new Map(current).set(row.start, count))}>
-        {t("diffReview.expand", { count, remaining: row.count })}
-      </button>;
+      const hasUpperRow = pairs?.[key - 1]?.kind === "pair";
+      const hasLowerRow = pairs?.[key + 1]?.kind === "pair";
+      const expand = (direction: ExpandDirection, button: HTMLButtonElement) => {
+        if (!viewport) return;
+        const { start, count } = expandContext(row, direction);
+        const atTop = !hasUpperRow || key * rowHeight <= viewport.scrollTop;
+        const keepLower = direction === "above" || (direction === "all" && hasLowerRow && atTop);
+        const inserted = count === row.count ? count - 1 : count;
+        pendingExpansion.current = {
+          top: viewport.scrollTop + (keepLower ? inserted * rowHeight : 0),
+          focus: document.activeElement === button,
+          gap: direction === "below" ? key + count : key,
+          direction,
+        };
+        setExpansion({ diff, ranges: new Map(expanded).set(start, count) });
+      };
+      const hidden = { count: row.count, value: formatNumber(row.count) };
+      const all = t("diffReview.expandAll", hidden);
+      const up = t("diffReview.expandAbove", { count: CONTEXT_STEP });
+      const down = t("diffReview.expandBelow", { count: CONTEXT_STEP });
+      return (
+        <div key={key} data-gap={key} style={{ height: rowHeight }}
+          className="flex items-center gap-1 px-2 font-sans text-xs text-muted-foreground select-none">
+          <span className="h-px flex-1 bg-border" />
+          {hasUpperRow && row.count > CONTEXT_STEP && (
+            <Button variant="ghost" size="icon-xs" className="h-full" data-expand="below" title={down} aria-label={down}
+              onClick={event => expand("below", event.currentTarget)}>
+              <ArrowDownFromLineIcon />
+            </Button>
+          )}
+          <Button variant="ghost" size="xs" className="h-full min-w-0 shrink font-normal tabular-nums"
+            data-expand="all" title={all} aria-label={all} onClick={event => expand("all", event.currentTarget)}>
+            <UnfoldVerticalIcon />
+            <span className="truncate">{t("diffReview.hidden", hidden)}</span>
+          </Button>
+          {hasLowerRow && row.count > CONTEXT_STEP && (
+            <Button variant="ghost" size="icon-xs" className="h-full" data-expand="above" title={up} aria-label={up}
+              onClick={event => expand("above", event.currentTarget)}>
+              <ArrowUpFromLineIcon />
+            </Button>
+          )}
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      );
     }
     if (row.kind === "hunk") {
       return (
@@ -407,8 +463,9 @@ export const DiffCode = memo(function DiffCode({
       {diff.truncated && <div role="alert" className="shrink-0 border-b px-3 py-1.5 text-xs text-destructive">{t("diffReview.incomplete")}</div>}
       {reviewable && <DiffReview viewport={viewport} compact={Boolean(compact)} offsets={offsets} leftLabel={leftLabel} rightLabel={rightLabel} onNextFile={onNextFile} onPrevFile={onPrevFile} />}
       <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef}
+        viewportProps={compact ? { tabIndex: 0 } : undefined}
         onScroll={compact ? event => event.currentTarget.style.setProperty("--diff-x", -event.currentTarget.scrollLeft + "px") : undefined}
-        viewportClassName={cn("[overflow-anchor:none]", compact && "[container-type:inline-size]")}>
+        viewportClassName={cn("[overflow-anchor:none]", compact && "[container-type:inline-size] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50")}>
         <pre
           className={cn("[tab-size:4]", pairs && "w-full")}
           style={{ ...preStyle, minWidth: compact ? `calc(50cqw + ${numberWidth} + 2.25rem + ${widest}ch)` : pairs ? undefined : `calc(${numberWidth} + 2.25rem + ${widest}ch)` }}

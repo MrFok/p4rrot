@@ -31,6 +31,18 @@ async function query(text: string) {
   });return input;
 }
 
+async function trackAlignment(run: (align: ReturnType<typeof vi.fn>) => Promise<void>) {
+  const align = vi.fn();
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: align });
+  try {
+    await run(align);
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+}
+
 it("opens with Ctrl+F and Cmd+F, navigates with Enter, and closes before a dialog", async () => {
   await act(async () => root.render(<TooltipProvider>{scope()}</TooltipProvider>));
   expect((await key(document.body,"f",{ctrlKey:true})).defaultPrevented).toBe(true);
@@ -54,6 +66,38 @@ it("routes find to the foremost dialog and leaves unrelated dialogs alone", asyn
   expect(document.querySelector('[role="search"]')).toBeNull();
 });
 
+it("keeps a compact search hit visible while expanding the context on either side", async () => {
+  const lines = Array.from({ length: 101 }, (_, i) => ({
+    kind: i === 0 || i === 100 ? "add" : "context",
+    content: i === 50 ? "needle" : "text-" + i, oldLineno: i, newLineno: i,
+  }));
+  const diff = { path: "a.txt", oldPath: null, binary: false, truncated: false, lines };
+  await trackAlignment(async align => {
+    await act(async () => root.render(<TooltipProvider>
+      <DiffSearchScope lines={lines.map(line => line.content)}>
+        <DiffSearchBar />
+        <DiffCode compact diff={diff} />
+      </DiffSearchScope>
+    </TooltipProvider>));
+    await key(document.body, "f", { ctrlKey: true });
+    await query("needle");
+    const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    expect(viewport.querySelector("mark")?.textContent).toBe("needle");
+    expect(viewport.querySelectorAll('[aria-label="Expand all 48 hidden lines"]')).toHaveLength(2);
+    await act(async () => viewport.querySelector<HTMLButtonElement>('[aria-label="Expand 20 lines above"]')!.click());
+    await act(async () => viewport.querySelectorAll<HTMLButtonElement>('[aria-label="Expand 20 lines below"]')[1].click());
+    expect(viewport.scrollTop).toBe(20 * 20);
+    expect(viewport.textContent).toContain("text-30");
+    expect(viewport.textContent).toContain("text-70");
+    expect(viewport.querySelector("mark")?.textContent).toBe("needle");
+    expect(align).toHaveBeenCalledOnce();
+    await key(document.body, "Escape");
+    expect(viewport.querySelector("mark")).toBeNull();
+    expect(viewport.textContent).toContain("text-30");
+    expect(viewport.textContent).toContain("text-70");
+  });
+});
+
 it("releases the viewport after locating a virtual row and can revisit a single match", async () => {
   const lines = Array.from({length: 300}, (_, index) => ({
     kind: "context", content: index === 180 ? "needle" : "context", oldLineno: index + 1, newLineno: index + 1,
@@ -62,10 +106,7 @@ it("releases the viewport after locating a virtual row and can revisit a single 
   const render = () => act(async () => root.render(<TooltipProvider>
     <DiffSearchScope lines={lines.map(line => line.content)}><DiffSearchBar /><DiffCode diff={diff} /></DiffSearchScope>
   </TooltipProvider>));
-  const align = vi.fn();
-  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {configurable: true, value: align});
-  try {
+  await trackAlignment(async align => {
     await render();
     const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
     Object.defineProperty(viewport, "clientHeight", {value: 160});
@@ -92,10 +133,7 @@ it("releases the viewport after locating a virtual row and can revisit a single 
     expect(jump).toHaveBeenCalledTimes(2);
     expect(align).toHaveBeenCalledTimes(2);
     expect(viewport.querySelector("mark")?.textContent).toBe("needle");
-  } finally {
-    if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
-    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-  }
+  });
 });
 
 it("ignores retained inactive workspaces even when they still have layout rectangles", async () => {
