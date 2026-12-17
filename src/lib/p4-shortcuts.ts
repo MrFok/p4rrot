@@ -35,7 +35,8 @@ export function parseP4Shortcuts(xml: string) {
     if (!id) continue;
     const value = node.getAttribute("shortcut") ?? node.getAttribute("key") ?? node.getAttribute("value") ?? node.textContent;
     const combo = parseCombo(value ?? "");
-    if (combo) profile[id] = combo;
+    if (!combo || profile[id]) throw new Error("Invalid or duplicate shortcut");
+    profile[id] = combo;
   }
   if (!Object.keys(profile).length) throw new Error("No supported shortcut entries");
   const used = new Set<string>();

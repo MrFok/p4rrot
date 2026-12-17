@@ -4,6 +4,18 @@ import { parseP4Shortcuts, readShortcuts, saveShortcuts } from "./p4-shortcuts";
 
 afterEach(() => saveShortcuts(null));
 
+it.each([
+  '<Shortcut command="Pending" key="bad"/>',
+  '<Shortcut command="Refresh All" key="F9"/>',
+])("rejects mixed imports atomically with %s", entry => {
+  saveShortcuts('<Shortcut command="Pending" key="Ctrl+Alt+1"/>');
+  const before = readShortcuts();
+  const xml = '<Shortcut command="Refresh" key="F8"/>';
+  expect(() => saveShortcuts(xml + entry)).toThrow();
+  expect(readShortcuts()).toEqual(before);
+  expect(saveShortcuts(xml + '<Shortcut command="Unknown" key="bad"/>')).toBe(1);
+});
+
 it("uses defaults for a P4V settings file with no overrides", () => {
   expect(parseP4Shortcuts('<?xml version="1.0" encoding="UTF-8"?>\n<!--perforce-xml-version=1.0-->')).toEqual({});
 });

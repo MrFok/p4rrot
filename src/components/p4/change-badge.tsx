@@ -2,7 +2,10 @@ import { useTranslation } from "react-i18next";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-type ChangeState = { opened?: boolean; shelved?: boolean; conflict?: boolean };
+import type { P4StatusFlags } from "@/types/p4";
+import { StatusBadges } from "./file-status-icon";
+
+type ChangeState = P4StatusFlags & { opened?: boolean };
 
 export function ChangeNumber({ id }: { id: string }) {
   const { t } = useTranslation();
@@ -16,6 +19,7 @@ export function ChangeNumber({ id }: { id: string }) {
 export function ChangeBadge({ id, ...state }: { id: string } & ChangeState) {
   return <span className="inline-flex shrink-0 items-center gap-1.5 align-middle">
     <ChangelistMarker {...state} />
+    <StatusBadges flags={{ ...state, conflict: false, shelved: false }} />
     <ChangeNumber id={id} />
   </span>;
 }

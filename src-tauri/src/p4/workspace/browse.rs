@@ -889,7 +889,7 @@ fn status_of(record: &ZtagRecord) -> (String, String) {
     let head = field(record, "headRev").parse::<u64>().unwrap_or(0);
     let others = field(record, "otherOpen").parse::<u64>().unwrap_or(0);
     let openers = other_opens(record);
-    let locked = !field(record, "otherLock").is_empty() || openers.iter().any(|item| item.locked);
+    let locked = record.contains_key("otherLock") || openers.iter().any(|item| item.locked);
     let unresolved = record.contains_key("unresolved");
     let ours = action_phrase(&action);
     let (status, headline) = if unresolved {
@@ -934,6 +934,20 @@ fn status_of(record: &ZtagRecord) -> (String, String) {
         lines.push(depot);
     }
     lines.push(headline);
+    if head > have && status != "stale" {
+        let stale = if have == 0 {
+            "Not synced"
+        } else {
+            "Not latest"
+        };
+        push_line(&mut lines, stale.to_string());
+    }
+    if locked && !openers.iter().any(|item| item.locked) {
+        push_line(&mut lines, "Locked by another user".to_string());
+    }
+    if others > 0 && openers.is_empty() {
+        push_line(&mut lines, "Opened by another user".to_string());
+    }
     if let Some(ours) = ours {
         push_line(&mut lines, ours.to_string());
         let change = field(record, "change");
@@ -1297,6 +1311,23 @@ mod tests {
         ]));
         assert_eq!(status, "other");
         assert_eq!(detail, "Locked by alice on dev-pc\nRevision 3");
+    }
+
+    #[test]
+    fn concurrent_statuses_survive_conflict_priority() {
+        let (status, detail) = status_of(&record(&[
+            ("unresolved", "1"),
+            ("haveRev", "2"),
+            ("headRev", "3"),
+            ("otherOpen", "1"),
+        ]));
+        assert_eq!(status, "conflict");
+        assert!(detail.contains("Not latest"));
+        assert!(detail.contains("Opened by another user"));
+        assert!(!detail.contains("Locked by"));
+        let (_, detail) = status_of(&record(&[("otherLock", ""), ("action", "edit")]));
+        assert!(detail.contains("Locked by another user"));
+        assert!(!detail.contains("Opened by"));
     }
 
     #[test]
