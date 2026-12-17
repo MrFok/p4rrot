@@ -176,7 +176,7 @@ function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, di
           data-sidebar-view={id}
           aria-label={item.label}
           aria-current={active ? "page" : undefined}
-          className={cn("cursor-grab touch-none", active && "bg-muted text-foreground", !enabled && "opacity-50", dragging === id && "cursor-grabbing opacity-60")}
+          className={cn("touch-none", active && "bg-muted text-foreground", !enabled && "opacity-50", dragging === id && "cursor-grabbing opacity-60")}
           onPointerDown={event => {
             if (event.button !== 0) return;
             dragRef.current = { view: id, startY: event.clientY, active: false, original: orderRef.current };

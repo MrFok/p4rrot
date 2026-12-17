@@ -215,6 +215,35 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+.p4-selected-row {
+  background-color: color-mix(in srgb, var(--foreground) var(--selection-strength, 16%), var(--background));
+  color: var(--foreground);
+}
+
+.p4-selected-row.p4-selected-parent {
+  --selection-strength: 8%;
+}
+
+.p4-selected-row .text-muted-foreground {
+  color: color-mix(in oklch, var(--foreground) 80%, var(--background));
+}
+
+.p4-selected-row .text-diff-del {
+  color: color-mix(in oklch, var(--diff-del) 90%, var(--foreground));
+}
+
+.p4-selected-row:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .p4-selected-row {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
