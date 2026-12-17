@@ -3,9 +3,8 @@ import { toast } from "sonner";
 import type { ReactElement } from "react";
 import { ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
-import { invoke } from "@tauri-apps/api/core";
 import { useWorkspaceSelect } from "@/state/workspace-context";
-import type { FileWindowTarget } from "./p4-file-window";
+import { openFileWindow, type FileWindowTarget } from "@/lib/p4-file-window";
 import { useTranslation } from "@/i18n";
 import { p4Api } from "@/lib/p4";
 import { gitApi } from "@/lib/git";
@@ -61,10 +60,7 @@ export function FileItems({ path, source, onHistory }: { path: string; source?: 
   const prefs = useWorkspaceSelect(state => state.prefs);
   const diff = source?.kind === "opened" || source?.kind === "revision" || source?.kind === "shelf" ? source : null;
   function openWindow(target: FileWindowTarget) {
-    const { language, codeFontFamily, codeFontSize, diffSplit, diffIgnoreWhitespace } = prefs;
-    void invoke("p4_open_file_window", {
-      connection, target, display: { language, codeFontFamily, codeFontSize, diffSplit, diffIgnoreWhitespace },
-    }).catch(() => toast.error(t("p4.viewFailed")));
+    void openFileWindow(connection, target, prefs).catch(() => toast.error(t("p4.viewFailed")));
   }
   async function openWorkspaceFile(reveal: boolean) {
     if (!connection) return;

@@ -1,9 +1,9 @@
 use crate::error::{AppError, AppResult};
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffLine {
     pub kind: String,
@@ -12,7 +12,7 @@ pub struct DiffLine {
     pub new_lineno: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
     pub path: String,

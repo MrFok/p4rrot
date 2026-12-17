@@ -1,24 +1,19 @@
+import { ReadOnlyDiff } from "./p4-read-only-diff";
 import { invoke } from "@tauri-apps/api/core";
-import { Columns2Icon, FileDiffIcon, HistoryIcon } from "lucide-react";
+import { FileDiffIcon, HistoryIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { DiffCode } from "@/components/diff-code";
-import { DiffSearchBar, DiffSearchButton, DiffSearchScope } from "@/components/diff-search";
 import { ExactTime } from "@/components/revision-meta";
 import { Button } from "@/components/ui/button";
 import { setLanguagePreference, useTranslation } from "@/i18n";
 import { CodeFontContext } from "@/lib/code-font";
-import { isChange } from "@/lib/diff-select";
-import type { AppPrefs } from "@/types/git";
-import type { P4FileSource, P4OpenedDiff, P4RevisionPage } from "@/types/p4";
+import type { FileWindowDisplay, FileWindowTarget, PinnedDiffTarget } from "@/lib/p4-file-window";
+import type { P4OpenedDiff, P4RevisionPage } from "@/types/p4";
 import { ChangeNumber, SubmittedHistoryMarker } from "./change-badge";
-
-export type FileWindowTarget = { kind: "history"; path: string }
-  | Extract<P4FileSource, { kind: "opened" | "revision" | "shelf" }>;
 
 interface FileDocument {
   client: string;
-  target: FileWindowTarget;
-  display: Pick<AppPrefs, "language" | "codeFontFamily" | "codeFontSize" | "diffSplit" | "diffIgnoreWhitespace">;
+  target: FileWindowTarget | PinnedDiffTarget;
+  display: FileWindowDisplay;
   content: { kind: "history"; page: P4RevisionPage } | { kind: "diff"; diff: P4OpenedDiff };
 }
 
@@ -54,7 +49,7 @@ export default function FileWindow() {
         <Icon className="size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <h1 className="flex items-center gap-2 font-medium">
-            <span>{history ? t("p4.fileHistoryAction") : t("p4.diff")}</span>
+            <span>{history ? t("p4.fileHistoryAction") : target.kind === "pinned" ? t("p4.fileWindow.pinnedDiff") : t("p4.diff")}</span>
             {target.kind === "revision" && <span>#{target.revision}</span>}
             {target.kind === "shelf" && <>{t("p4.shelved")} <ChangeNumber id={target.changeId} /></>}
             {target.kind === "opened" && t("p4.workspace")}
@@ -64,7 +59,7 @@ export default function FileWindow() {
         </div>
         <span className="shrink-0 text-xs text-muted-foreground">{t("p4.readOnlyWindow")}</span>
       </header>
-      {content.kind === "history" ? <History page={content.page} /> : <Diff diff={content.diff} initialSplit={display.diffSplit} />}
+      {content.kind === "history" ? <History page={content.page} /> : <ReadOnlyDiff target={target} diff={content.diff} display={display} />}
     </main>
   </CodeFontContext.Provider>;
 }
@@ -90,25 +85,4 @@ function History({ page }: { page: P4RevisionPage }) {
     ))}
     {page.next && <li className="p-3 text-center text-xs text-muted-foreground">{t("p4.recentRevisions", { count: page.revisions.length })}</li>}
   </ol>;
-}
-
-function Diff({ diff, initialSplit }: { diff: P4OpenedDiff; initialSplit: boolean }) {
-  const { t } = useTranslation();
-  const [split, setSplit] = useState(initialSplit);
-  if ("unavailable" in diff) return <p role="alert" className="p-4">{t(`p4.previewUnavailable.${diff.unavailable}`)}</p>;
-  if (diff.binary) return <div className="p-4">
-    {t("p4.binaryFile")}
-    {diff.truncated && <p role="alert" className="text-destructive">{t("diffReview.incomplete")}</p>}
-  </div>;
-  if (!diff.truncated && !diff.lines.some(isChange)) return <p className="p-4">{t("p4.noTextDifferences")}</p>;
-  return <DiffSearchScope className="flex-1" lines={diff.lines.map(line => line.kind === "hunk" ? "" : line.content.replace(/\r/g, ""))}>
-    <div className="flex shrink-0 items-center justify-end gap-1 border-b px-2 py-1">
-      <DiffSearchButton />
-      <Button size="icon-xs" variant={split ? "secondary" : "ghost"} aria-label={t("git-files.sideBySide")} aria-pressed={split} onClick={() => setSplit(!split)}>
-        <Columns2Icon />
-      </Button>
-    </div>
-    <DiffSearchBar />
-    <DiffCode diff={diff} split={split} compact={false} />
-  </DiffSearchScope>;
 }

@@ -5,13 +5,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { currentLocale, setLanguagePreference, t } from "@/i18n";
+import { p4ComparisonDiff } from "@/lib/p4-comparison";
+import { openPinnedDiffWindow } from "@/lib/p4-file-window";
 import { showTree } from "@/lib/p4-navigation";
 import { FileItems } from "./p4-menu-items";
 import FileWindow from "./p4-file-window";
 
 const { connection, display } = vi.hoisted(() => ({
   connection: { client: "fixture", root: "/workspace" },
-  display: { language: "en", diffSplit: true, diffIgnoreWhitespace: false, codeFontFamily: "", codeFontSize: 13 },
+  display: { language: "en" as const, diffSplit: true, diffCompact: true, diffIgnoreWhitespace: true, codeFontFamily: "", codeFontSize: 13 },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ connection }) }));
@@ -66,6 +68,40 @@ it("keeps inline navigation and pins the menu file, including the local opened p
 });
 
 const view = <StrictMode><TooltipProvider><FileWindow /></TooltipProvider></StrictMode>;
+it("pins the displayed workspace-to-revision comparison without its source or unrelated preferences", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const captions = ["Workspace file", "#7"] as const;
+  const diff = p4ComparisonDiff({ kind: "text", path, before: "workspace text\n", after: "revision text\n" });
+  const prefs = { ...display, diffCompact: false, unrelated: "private" };
+  const workspace = { ...connection, port: "", user: "", charset: "", stream: null, server: "" };
+  vi.mocked(invoke).mockResolvedValueOnce(undefined);
+  await openPinnedDiffWindow({ connection: workspace, diff: { ...diff, previewFingerprint: "private" }, captions, prefs });
+  const target = { kind: "pinned", path, captions };
+  const layout = { ...display, diffCompact: false };
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("p4_open_file_window", {
+    target, snapshot: { client: connection.client, diff }, display: layout,
+  });
+  vi.mocked(invoke).mockResolvedValueOnce({
+    client: connection.client, target, display: layout, content: { kind: "diff", diff },
+  });
+  await act(async () => root.render(view));
+  expect(node.textContent).toContain(t("p4.fileWindow.pinnedDiff"));
+  expect(node.textContent).toMatch(/Workspace file.*#7/s);
+  expect(node.textContent).toMatch(/workspace text.*revision text/s);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith("read_file_window");
+});
+
+it("keeps both pinned labels visible when there are no changes in compact mode", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({
+    client: "", display, target: { kind: "pinned", path, captions: ["#9", "#7"] },
+    content: { kind: "diff", diff: { path, binary: false, truncated: false, oldPath: null, lines: [] } },
+  });
+  await act(async () => root.render(view));
+  expect(node.textContent).toMatch(/#9.*#7/s);
+  expect(node.textContent).toContain(t("p4.noTextDifferences"));
+});
+
 it("reads only its own document once without a workspace or session", async () => {
   const revision = { rev: "7", depotPath: path, user: "sample", change: "88", time: 0, description: "Pinned revision" };
   vi.mocked(invoke).mockResolvedValue({ client: "fixture", display, target: { kind: "history", path },
@@ -101,6 +137,12 @@ it("searches and switches layout without saving preferences or reloading the she
   expect(node.textContent).toContain("new text");
   const button = (label: string) => node.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   const split = button(t("git-files.sideBySide"));
+  expect(button(t("diffReview.compact")).getAttribute("aria-pressed")).toBe("true");
+  expect(split.getAttribute("aria-pressed")).toBe("false");
+  expect(node.querySelector("[data-diff-review]")?.textContent).toContain("Shelf CL 33");
+  node.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!.scrollTo = vi.fn();
+  await act(async () => button(t("diffReview.compact")).click());
+  expect(node.querySelector("[data-diff-review]")).toBeNull();
   expect(split.getAttribute("aria-pressed")).toBe("true");
   await act(async () => split.click());
   expect(split.getAttribute("aria-pressed")).toBe("false");
