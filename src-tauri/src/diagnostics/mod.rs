@@ -222,12 +222,19 @@ pub fn record(code: Code, status: Status, duration: Option<Duration>) {
     enqueue(code, status, duration, || (None, None));
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static EVENT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn enqueue(
     code: Code,
     status: Status,
     duration: Option<Duration>,
     details: impl FnOnce() -> (Option<String>, Option<CommandReport>),
 ) {
+    #[cfg(test)]
+    EVENT_COUNT.with(|count| count.set(count.get() + 1));
     if let Some(sender) = EVENTS.get() {
         let (reason, command) = details();
         if sender

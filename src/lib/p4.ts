@@ -1,5 +1,6 @@
 import { p4ComparisonDiff, type P4Comparison } from "@/lib/p4-comparison";
 import { Channel, Resource, invoke } from "@tauri-apps/api/core";
+import type { ReviewReport, ReviewRequest } from "@/types/p4-presubmit";
 import { t } from "@/i18n";
 import type {
   P4File,
@@ -52,6 +53,10 @@ import type { P4SpecKind, P4SpecEdit, P4Spec, P4SpecPage, P4LabelFiles, P4LabelT
 import type { P4StreamWork, P4StreamWorkRequest, P4StreamWorkPreview, P4StreamDiffRequest, P4StreamSetup, P4StreamSpec, P4StreamSpecEdit } from "@/types/p4-stream-specs";
 
 export { P4_LOGIN, P4_MISSING } from "./native-error";
+
+export const reviewChangelist = (request: ReviewRequest) => invoke<ReviewReport>("p4_presubmit_review", { ...request });
+export const recheckReview = (request: ReviewRequest, snapshotId: string) => invoke<boolean>("p4_presubmit_recheck", { ...request, snapshotId });
+export const cancelReview = (runId: string) => invoke<void>("p4_presubmit_cancel", { runId });
 
 export { isP4Missing, subscribeP4Availability } from "./executable-availability";
 

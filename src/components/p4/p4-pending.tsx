@@ -14,6 +14,7 @@ import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
 import { PendingFiles, openedSelection, rowKey, type PendingFile, type PendingDragFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
+import { PresubmitReviewDialog } from "./p4-presubmit-review-dialog";
 import { P4Resolve } from "@/components/p4/p4-resolve";
 import { Button } from "@/components/ui/button";
 import {
@@ -70,6 +71,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const [revertRequest, setRevertRequest] = useState<RevertRequest | null>(null);
   const [restore, setRestore] = useState<{id: string; files?: string[]; detail?: P4Changelist; connection: string} | null>(null);
   const connectionKey = JSON.stringify(p4.connection);
+  const [review, setReview] = useState<{ change: P4Changelist; connectionKey: string } | null>(null);
   const restoring = restore?.connection === connectionKey ? restore : null;
   const [deletingShelf, setDeletingShelf] = useState(false);
   const [resolving, setResolving] = useState<{ change: string; path: string } | null>(null);
@@ -383,6 +385,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between border-b px-2 py-1">
               <span className="text-sm font-medium">{t("p4.pending")}</span>
+              <Button size="xs" variant="ghost" disabled={!selected || !p4.connection || p4.busy} onClick={() => selected && setReview({ change: selected, connectionKey })}>{t("p4.review.action")}</Button>
               <Button type="button" className="ml-auto" size="icon-xs" variant={showHistory ? "secondary" : "ghost"} aria-pressed={showHistory} title={t("p4.splitHistory")} aria-label={t("p4.splitHistory")} onClick={onToggleHistory}><HistoryIcon /></Button>
               <Button type="button" size="xs" variant={grouped ? "secondary" : "ghost"} aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>{t("p4.groupByCr")}</Button>
               <Button type="button" size="xs" variant="ghost" disabled={p4.busy} onClick={() => setCreating(true)}>
@@ -459,6 +462,9 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                               onClick={() => openChangeDialog(change, "submit")}
                             >
                               <SendIcon />{t("p4.submitChangelist")}
+                            </ContextMenuItem>
+                            <ContextMenuItem disabled={!p4.connection || p4.busy} onSelect={() => setReview({ change, connectionKey })}>
+                              {t("p4.review.action")}
                             </ContextMenuItem>
                             <ContextMenuSeparator />
                             <ContextMenuItem
@@ -627,6 +633,9 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
         </DialogContent>
       </Dialog>}
       {streamWorkOpen ? <P4StreamWorkDialog onClose={() => setStreamWorkOpen(false)} /> : null}
+      {review?.connectionKey === connectionKey && p4.connection && (
+        <PresubmitReviewDialog connection={p4.connection} change={review.change} onClose={() => setReview(null)} />
+      )}
       {streamDiff ? <P4StreamDiffDialog target={streamDiff} onClose={() => setStreamDiff(null)} /> : null}
 
       {changeDialog ? (
