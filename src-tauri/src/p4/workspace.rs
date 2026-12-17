@@ -2343,7 +2343,10 @@ mod tests {
     #[test]
     fn shelving_requires_explicit_force_to_replace_files() {
         assert_eq!(super::shelve_args("7".into(), false), ["shelve", "-c", "7"]);
-        assert_eq!(super::shelve_args("7".into(), true), ["shelve", "-f", "-c", "7"]);
+        assert_eq!(
+            super::shelve_args("7".into(), true),
+            ["shelve", "-f", "-c", "7"]
+        );
     }
 
     use crate::repository_detection::{pick_closer, RepoDetection};
