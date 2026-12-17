@@ -31,6 +31,64 @@ beforeEach(()=>{
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();});
 
+it("refreshes workspace revisions after sync and rejects a late status from before sync", async () => {
+  const path = "/workspace/output.tmp";
+  const status = { path, status: "current", detail: "", haveRev: 8, headRev: 8 };
+  let finish!: (rows: P4EntryStatus[]) => void;
+  actions.status.mockReturnValueOnce(new Promise<P4EntryStatus[]>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce([status]);
+  await render();
+  expect(rows(path)[0].textContent).toBe("output.tmp");
+  actions.epoch++;
+  await render();
+  expect(rows(path)[0].textContent).toContain("#8/8");
+  await act(async () => finish([{ ...status, status: "stale", haveRev: 3 }]));
+  expect(rows(path)[0].textContent).toContain("#8/8");
+  expect(rows(path)[0].querySelector('[aria-label="Have revision 8 · Head revision 8"]')).not.toBeNull();
+  actions.epoch++;
+  await render();
+  expect(rows(path)[0].textContent).toBe("output.tmp");
+});
+
+it("distinguishes depot files by case on Windows and separates unknown from unsynced", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+  actions.listDepot.mockImplementation(async (path: string) => path
+    ? ["A", "a"].map(name => ({ ...entry(name), path: `//depot/${name}`, headRev: 7 }))
+    : [{ ...entry("depot", true), path: "//depot" }]);
+  actions.status.mockImplementation(async (_connection, _path, depot) => depot
+    ? [{ path: "//depot/a", status: "stale", haveRev: 0, headRev: 7, detail: "" }] : []);
+  await render();
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Depot")!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Expand depot"]')!.click());
+  expect(rows("//depot/A")[0].textContent).toContain("#?/7");
+  expect(rows("//depot/a")[0].textContent).toContain("#–/7");
+  expect(rows("//depot/a")[0].querySelector('[aria-label="Not synced"]')).not.toBeNull();
+});
+
+it("keeps concurrent edit and stale states in search, then refreshes the active query", async () => {
+  vi.useFakeTimers();
+  const hit = { ...entry("cache/result.ts"), status: "stale", openedForEdit: true, haveRev: 3, headRev: 8 };
+  actions.search.mockResolvedValueOnce({ hits: [hit], truncated: false, scope: "" })
+    .mockResolvedValueOnce({ hits: [{ ...hit, status: "edit", haveRev: 8 }], truncated: false, scope: "" });
+  await render();
+  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "result");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(250));
+  const row = () => rows(hit.path).at(-1)!;
+  expect(row().textContent).toContain("#3/8");
+  expect(row().querySelector('[aria-label="Not latest"]')).not.toBeNull();
+  expect(row().querySelector('[aria-label="Checked out for edit"]')).not.toBeNull();
+  actions.epoch++;
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(250));
+  expect(row().textContent).toContain("#8/8");
+  expect(row().querySelectorAll('[aria-label="Checked out for edit"]')).toHaveLength(1);
+  expect(row().querySelector(".text-status-edit")).not.toBeNull();
+});
+
 it("switches to Depot and defaults to Workspace when reopened", async () => {
   const depot = () => [...container.querySelectorAll("button")].find(button => button.textContent?.trim() === "Depot")!;
   await render();

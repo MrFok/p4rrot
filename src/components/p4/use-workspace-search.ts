@@ -11,9 +11,9 @@ type SearchView = {
   next?: () => void;
 };
 
-export function useWorkspaceSearch(connection: P4Connection | null, query: string) {
+export function useWorkspaceSearch(connection: P4Connection | null, query: string, filesEpoch: number) {
   const needle = query.trim();
-  const key = connection && needle ? JSON.stringify([connection, needle]) : "";
+  const key = connection && needle ? JSON.stringify([connection, needle, filesEpoch]) : "";
   const [view, setView] = useState<SearchView | null>(null);
   useEffect(() => {
     if (!key) return;

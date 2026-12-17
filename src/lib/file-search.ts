@@ -62,10 +62,8 @@ export function nestSearchNodes(nodes: SearchNode[]): {
     const parent = slash >= 0 ? relative.slice(0, slash) : "";
     if (parent) addDir(parent, true);
     bucket(parent).set(relative, {
+      ...node,
       relative,
-      kind: node.kind,
-      dir: false,
-      ignored: node.ignored,
       status: node.status ?? "",
       detail: node.detail ?? "",
     });

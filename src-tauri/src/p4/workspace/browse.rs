@@ -209,18 +209,25 @@ pub fn list_depot(connection: &P4Connection, path: &str) -> AppResult<Vec<P4DirE
         if !valid_depot_path(&file) {
             continue;
         }
-        entries.push(P4DirEntry {
-            ignored: false,
-            name: depot_base(&file),
-            path: file,
-            dir: false,
-            status: String::new(),
-            detail: String::new(),
-            flags: P4StatusFlags::default(),
-        });
+        entries.push(depot_file(file, &record));
     }
     sort_dir_entries(&mut entries);
     Ok(entries)
+}
+
+fn depot_file(path: String, record: &ZtagRecord) -> P4DirEntry {
+    P4DirEntry {
+        ignored: false,
+        name: depot_base(&path),
+        path,
+        dir: false,
+        status: String::new(),
+        detail: String::new(),
+        flags: P4StatusFlags {
+            head_rev: positive_revision(record, "rev"),
+            ..Default::default()
+        },
+    }
 }
 
 pub fn cancel_depot_search(connection: &P4Connection) {
@@ -241,8 +248,7 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
     }
     // `//.../*name*` walks every depot, including engine depots that are not in
     // this stream. Scan the stream (or an explicit //depot prefix) instead, and
-    // kill the previous scan when the query changes. Status comes from a later
-    // fstat, which would add another round trip on top of the scan.
+    // kill the previous scan when the query changes.
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
     let mut truncated = false;
@@ -265,26 +271,47 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
             if !valid_depot_path(&file) || !seen.insert(file.clone()) {
                 continue;
             }
-            hits.push(P4DirEntry {
-                ignored: false,
-                name: depot_base(&file),
-                path: file,
-                dir: false,
-                status: String::new(),
-                detail: String::new(),
-                flags: P4StatusFlags::default(),
-            });
+            hits.push(depot_file(file, &record));
             if hits.len() >= DEPOT_SEARCH_LIMIT {
                 truncated = true;
                 break;
             }
         }
     }
+    let paths: Vec<_> = hits.iter().map(|hit| hit.path.clone()).collect();
+    let mut statuses = Vec::new();
+    for chunk in cli::file_batches(&paths) {
+        if job.current() != generation {
+            return Err(AppError::cancelled());
+        }
+        statuses.extend(statuses_from(&env, chunk, true));
+    }
+    if job.current() != generation {
+        return Err(AppError::cancelled());
+    }
+    apply_depot_status(&mut hits, statuses);
     Ok(P4FileSearch {
         hits,
         truncated,
         scope: plan.scope,
     })
+}
+
+fn apply_depot_status(hits: &mut [P4DirEntry], statuses: Vec<P4EntryStatus>) {
+    let mut by_path: HashMap<_, _> = statuses
+        .into_iter()
+        .map(|row| (row.path.clone(), row))
+        .collect();
+    for hit in hits {
+        if let Some(row) = by_path.remove(&hit.path) {
+            hit.status = row.status;
+            hit.detail = row.detail;
+            hit.flags = P4StatusFlags {
+                head_rev: row.flags.head_rev.or(hit.flags.head_rev),
+                ..row.flags
+            };
+        }
+    }
 }
 
 const DEPOT_SEARCH_LIMIT: usize = 200;
@@ -789,7 +816,7 @@ pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut
     let env = env_for(connection);
     let mut paths: Vec<_> = files
         .iter()
-        .filter(|file| file.depot_path.starts_with("//"))
+        .filter(|file| !file.shelved && file.depot_path.starts_with("//"))
         .map(|file| file.depot_path.clone())
         .collect();
     paths.sort();
@@ -806,18 +833,21 @@ pub(super) fn annotate_open_files(connection: &P4Connection, mut files: Vec<&mut
     }
     let mut edits = Vec::new();
     for file in &mut files {
+        if file.shelved {
+            (file.status, file.detail) = action_status(&file.action);
+            file.flags = P4StatusFlags::default();
+            continue;
+        }
         let record = known.get(&file.depot_path);
-        if !file.shelved {
-            if let Some(local) = record
-                .and_then(|r| r.get("clientFile"))
-                .filter(|local| Path::new(local).is_absolute())
-            {
-                file.local_path.clone_from(local);
-            }
+        if let Some(local) = record
+            .and_then(|r| r.get("clientFile"))
+            .filter(|local| Path::new(local).is_absolute())
+        {
+            file.local_path.clone_from(local);
         }
         (file.status, file.detail) = combine_status(record.map(status_of), &file.action);
         file.flags = record.map(status_flags).unwrap_or_default();
-        if !file.shelved && file.status == "edit" && file.depot_path.starts_with("//") {
+        if file.status == "edit" && file.depot_path.starts_with("//") {
             edits.push(file.depot_path.clone());
         }
     }
@@ -894,9 +924,24 @@ struct OtherOpen {
     locked: bool,
 }
 
+fn positive_revision(record: &ZtagRecord, key: &str) -> Option<u32> {
+    record.get(key)?.parse().ok().filter(|rev| *rev > 0)
+}
+
+fn revisions(record: &ZtagRecord) -> (Option<u32>, Option<u32>) {
+    let head = positive_revision(record, "headRev");
+    let have = match record.get("haveRev") {
+        Some(value) => value.parse().ok(),
+        None if head.is_some() && record.get("clientFile").is_some_and(|p| !p.is_empty()) => {
+            Some(0)
+        }
+        None => None,
+    };
+    (have, head)
+}
+
 fn status_flags(record: &ZtagRecord) -> P4StatusFlags {
-    let have = field(record, "haveRev").parse::<u64>().unwrap_or(0);
-    let head = field(record, "headRev").parse::<u64>().unwrap_or(0);
+    let (have_rev, head_rev) = revisions(record);
     let others = field(record, "otherOpen").parse::<u64>().unwrap_or(0);
     let openers = other_opens(record);
     let locked_openers = openers.iter().filter(|item| item.locked).count() as u64;
@@ -906,7 +951,12 @@ fn status_flags(record: &ZtagRecord) -> P4StatusFlags {
         || (!openers.is_empty() && others > openers.len() as u64)
         || (openers.is_empty() && if other_lock { others > 1 } else { others > 0 });
     P4StatusFlags {
-        stale: head > have && head > 0,
+        have_rev,
+        head_rev,
+        opened_for_edit: record
+            .get("action")
+            .is_some_and(|action| action.eq_ignore_ascii_case("edit")),
+        stale: matches!((have_rev, head_rev), (Some(have), Some(head)) if head > have),
         conflict: record.contains_key("unresolved"),
         other_open,
         other_lock,
@@ -916,8 +966,10 @@ fn status_flags(record: &ZtagRecord) -> P4StatusFlags {
 
 fn status_of(record: &ZtagRecord) -> (String, String) {
     let action = field(record, "action").to_lowercase();
-    let have = field(record, "haveRev").parse::<u64>().unwrap_or(0);
-    let head = field(record, "headRev").parse::<u64>().unwrap_or(0);
+    let (have_rev, head_rev) = revisions(record);
+    let have = have_rev.unwrap_or_default();
+    let head = head_rev.unwrap_or_default();
+    let stale = have_rev.is_some() && head > have;
     let others = field(record, "otherOpen").parse::<u64>().unwrap_or(0);
     let openers = other_opens(record);
     let locked = record.contains_key("otherLock") || openers.iter().any(|item| item.locked);
@@ -929,7 +981,7 @@ fn status_of(record: &ZtagRecord) -> (String, String) {
         ("delete", "Marked for delete".to_string())
     } else if action.contains("add") {
         ("add", "Marked for add".to_string())
-    } else if head > have && head > 0 {
+    } else if stale {
         (
             "stale",
             if have == 0 {
@@ -954,8 +1006,10 @@ fn status_of(record: &ZtagRecord) -> (String, String) {
             None => "Opened by another user".to_string(),
         };
         ("other", headline)
-    } else if head > 0 {
+    } else if head > 0 && have_rev.is_some() {
         ("current", "Up to date".to_string())
+    } else if head > 0 || have > 0 {
+        ("", String::new())
     } else {
         ("local", "Not in the depot".to_string())
     };
@@ -964,8 +1018,10 @@ fn status_of(record: &ZtagRecord) -> (String, String) {
     if depot.starts_with("//") {
         lines.push(depot);
     }
-    lines.push(headline);
-    if head > have && status != "stale" {
+    if !headline.is_empty() {
+        lines.push(headline);
+    }
+    if stale && status != "stale" {
         let stale = if have == 0 {
             "Not synced"
         } else {
@@ -1529,6 +1585,54 @@ Description:
     }
 
     #[test]
+    fn revision_metadata_distinguishes_unknown_unsynced_and_unavailable() {
+        let unknown = record(&[("depotFile", "//d/a"), ("headRev", "7")]);
+        let unsynced = record(&[("clientFile", "/work/a"), ("headRev", "7")]);
+        let invalid = record(&[
+            ("clientFile", "/work/a"),
+            ("haveRev", "bad"),
+            ("headRev", "7"),
+        ]);
+        assert_eq!(revisions(&unknown), (None, Some(7)));
+        assert_eq!(revisions(&invalid), (None, Some(7)));
+        assert!(!status_flags(&unknown).stale);
+        assert_eq!(status_of(&unknown).1, "//d/a\nHead revision 7");
+        assert_eq!(revisions(&unsynced), (Some(0), Some(7)));
+        assert!(status_flags(&unsynced).stale);
+        assert_eq!(status_of(&unsynced).1, "Not synced\nHead revision 7");
+        let added = record(&[("clientFile", "/work/new"), ("action", "add")]);
+        let wire = serde_json::to_value(status_flags(&added)).unwrap();
+        assert!(wire.get("haveRev").is_none());
+        assert!(wire.get("headRev").is_none());
+    }
+
+    #[test]
+    fn depot_search_uses_exact_paths_and_retains_unmapped_heads() {
+        let files = record(&[("rev", "7")]);
+        let mut hits = [
+            depot_file("//d/A".into(), &files),
+            depot_file("//d/a".into(), &files),
+        ];
+        let edit = record(&[("action", "edit"), ("haveRev", "2"), ("headRev", "8")]);
+        let (status, detail) = status_of(&edit);
+        apply_depot_status(
+            &mut hits,
+            vec![P4EntryStatus {
+                path: "//d/a".into(),
+                status,
+                detail,
+                flags: status_flags(&edit),
+            }],
+        );
+        assert_eq!(hits[0].flags.have_rev, None);
+        assert_eq!(hits[0].flags.head_rev, Some(7));
+        assert_eq!(hits[1].flags.have_rev, Some(2));
+        assert_eq!(hits[1].flags.head_rev, Some(8));
+        assert!(hits[1].flags.opened_for_edit);
+        assert_eq!(hits[1].status, "stale");
+    }
+
+    #[test]
     fn status_flags_distinguish_concurrent_open_lock_stale_and_conflict() {
         let locked_only = status_flags(&record(&[
             ("otherOpen", "1"),
@@ -1551,6 +1655,9 @@ Description:
         assert_eq!(
             mixed,
             P4StatusFlags {
+                have_rev: Some(1),
+                head_rev: Some(2),
+                opened_for_edit: false,
                 stale: true,
                 conflict: true,
                 other_open: true,
@@ -1567,6 +1674,8 @@ Description:
         })
         .unwrap();
         assert_eq!(wire["stale"], true);
+        assert_eq!(wire["haveRev"], 1);
+        assert_eq!(wire["headRev"], 2);
         assert_eq!(wire["conflict"], true);
         assert_eq!(wire["otherOpen"], true);
         assert_eq!(wire["otherLock"], true);

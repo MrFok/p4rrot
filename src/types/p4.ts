@@ -13,6 +13,10 @@ export interface P4Connection {
 }
 
 export interface P4StatusFlags {
+  /** Zero means mapped but not synced; absent means unknown. */
+  haveRev?: number;
+  headRev?: number;
+  openedForEdit?: boolean;
   stale?: boolean;
   conflict?: boolean;
   otherOpen?: boolean;

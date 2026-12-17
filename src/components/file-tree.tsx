@@ -19,6 +19,7 @@ export interface FileTreeEntry {
   ignored?: boolean;
   icon?: ReactNode;
   iconTitle?: ReactNode;
+  suffix?: ReactNode;
 }
 
 interface FileTreeProps {
@@ -155,6 +156,7 @@ function TreeRow({
           <span className="min-w-0 truncate font-mono">{item.name}</span>
         </span>
       </HoverTip>
+      {item.suffix}
       {trailing ? <span className="ml-auto pl-2">{trailing(item)}</span> : null}
     </button>
   );
