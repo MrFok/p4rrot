@@ -1436,6 +1436,7 @@ async fn open_diff_document(
     source: file_tools::DocumentSource,
     line: Option<u32>,
     external_diff: bool,
+    fingerprint: Option<String>,
     app: AppHandle,
     files: State<'_, file_tools::ExternalFiles>,
 ) -> AppResult<()> {
@@ -1444,6 +1445,9 @@ async fn open_diff_document(
         let pair = source.files(file_tools::FILE_LIMIT)?;
         let prefs = prefs::load_prefs(&app)?;
         if external_diff {
+            if let Some(expected) = fingerprint {
+                pair.verify_preview(&expected)?;
+            }
             file_tools::external_diff(pair, Some(&prefs.p4_diff_tool), move |message| {
                 let _ = app.emit(
                     "tool-error",

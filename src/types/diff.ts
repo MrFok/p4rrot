@@ -8,6 +8,7 @@ export interface DiffLine {
 export interface FileDiff {
   /** Present only for an actionable Git worktree or index diff. */
   fingerprint?: string | null;
+  previewFingerprint?: string;
   path: string;
   oldPath: string | null;
   binary: boolean;

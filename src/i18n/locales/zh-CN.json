@@ -13,6 +13,7 @@
     "cancel": "取消",
     "close": "关闭",
     "retry": "重试",
+    "staleComparison": "文件已更改。请先刷新比较结果，再打开外部差异工具。",
     "save": "保存",
     "loading": "正在加载…",
     "open": "打开",

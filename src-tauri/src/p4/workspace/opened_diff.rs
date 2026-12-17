@@ -90,7 +90,7 @@ fn added_file_diff(root: &Path, local: &Path, path: &str, file_type: &str) -> Ap
         let target = fs::read_link(local)?;
         return Ok(content_file_diff(
             path,
-            target.to_string_lossy().as_bytes(),
+            target.as_os_str().as_encoded_bytes(),
             false,
             false,
             false,
@@ -123,6 +123,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn added_workspace_files_preserve_eof_and_reject_non_text_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path().join("added.txt");
+        let preview = |bytes: &[u8]| {
+            fs::write(&local, bytes).unwrap();
+            added_file_diff(root.path(), &local, "added.txt", "text").unwrap()
+        };
+        assert_eq!(preview(b"x\n").lines.len(), 2);
+        let missing = preview(b"x");
+        assert_eq!(missing.lines[2].kind, "meta");
+        assert_eq!(missing.lines[2].content, "\\ No newline at end of file");
+        for bytes in [b"\xff", b"\0"] {
+            let diff = preview(bytes);
+            assert!(diff.binary);
+            assert!(diff.lines.is_empty());
+        }
+    }
+
+    #[test]
     fn added_file_uses_the_host_path_and_recovers_when_the_file_returns() {
         let root = tempfile::tempdir().unwrap();
         let parent = root.path().join("mapped directory");
@@ -152,6 +171,19 @@ mod tests {
             assert_eq!(diff.lines[2].content, "second line");
             fs::remove_file(&local).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_link_target_is_binary() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("link");
+        let target = std::ffi::OsStr::from_bytes(b"target-\xff");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let diff = added_file_diff(root.path(), &link, "//depot/link", "symlink").unwrap();
+        assert!(diff.binary);
+        assert!(diff.lines.is_empty());
     }
 
     #[cfg(unix)]

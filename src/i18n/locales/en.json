@@ -13,6 +13,7 @@
     "cancel": "Cancel",
     "close": "Close",
     "retry": "Retry",
+    "staleComparison": "The files changed. Refresh the comparison before opening the external diff tool.",
     "save": "Save",
     "loading": "Loading…",
     "open": "Open",

@@ -2178,11 +2178,15 @@ fn printed_file_diff(
 pub(super) fn content_file_diff(
     path: &str,
     bytes: &[u8],
-    truncated: bool,
+    mut truncated: bool,
     binary: bool,
     deleted: bool,
 ) -> FileDiff {
-    if binary || bytes.contains(&0) {
+    use super::parse::MAX_DIFF_LINES;
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| !binary && !bytes.contains(&0));
+    let Some(text) = text else {
         return FileDiff {
             path: path.to_string(),
             old_path: None,
@@ -2190,8 +2194,7 @@ pub(super) fn content_file_diff(
             truncated,
             lines: Vec::new(),
         };
-    }
-    let text = String::from_utf8_lossy(bytes);
+    };
     let count = text.lines().count();
     let mut lines = vec![crate::diff::DiffLine {
         kind: "hunk".to_string(),
@@ -2204,14 +2207,9 @@ pub(super) fn content_file_diff(
         new_lineno: None,
     }];
     for (index, line) in text.lines().enumerate() {
-        if lines.len() >= 4000 {
-            return FileDiff {
-                path: path.to_string(),
-                old_path: None,
-                binary: false,
-                truncated: true,
-                lines,
-            };
+        if lines.len() >= MAX_DIFF_LINES {
+            truncated = true;
+            break;
         }
         lines.push(crate::diff::DiffLine {
             kind: if deleted { "delete" } else { "add" }.to_string(),
@@ -2219,6 +2217,18 @@ pub(super) fn content_file_diff(
             old_lineno: deleted.then_some((index as u32) + 1),
             new_lineno: (!deleted).then_some((index as u32) + 1),
         });
+    }
+    if !truncated && !text.is_empty() && !text.ends_with('\n') {
+        if lines.len() >= MAX_DIFF_LINES {
+            truncated = true;
+        } else {
+            lines.push(crate::diff::DiffLine {
+                kind: "meta".to_string(),
+                content: "\\ No newline at end of file".to_string(),
+                old_lineno: None,
+                new_lineno: None,
+            });
+        }
     }
     FileDiff {
         path: path.to_string(),

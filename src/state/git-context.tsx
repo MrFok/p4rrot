@@ -2308,21 +2308,6 @@ export function GitProvider({children}: {children: ReactNode}) {
     [runMutation],
   );
 
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<{ message: string }>("tool-error", (event) => {
-      toast.error(event.payload.message);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
-
   const stashApply = useCallback(
     async (id: string) => {
       await runMutation(t("operations.applying_stash"), (repoPath) => gitApi.stashApply(repoPath, id), t("operations.applied_stash"));
