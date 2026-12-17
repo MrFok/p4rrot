@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { FileTreeEntry } from "@/components/file-tree";
-import type { P4Connection } from "@/types/p4";
+import type { SubmittedSnapshot } from "./p4-submitted";
+import type { P4Connection, P4Revision } from "@/types/p4";
 
 export type P4TreeEntry = FileTreeEntry & { ruleIgnored: boolean; p4Status: string };
 type Snapshot = { entries: Record<string, P4TreeEntry[]>; open: string[]; epoch: number };
@@ -8,10 +9,23 @@ type Trees = Record<"workspace" | "depot", WeakMap<P4Connection, Snapshot>>;
 
 // P4 sessions retain their connection object across view changes and replace it on
 // reconnect or stream switch. Closing a tab releases its cache along with its session.
-const TreeCache = createContext<Trees | null>(null);
+type Cache = Trees & {
+  submitted: WeakMap<P4Connection, SubmittedSnapshot>;
+  revisions: WeakMap<P4Connection, Map<string, P4Revision>>;
+};
+const TreeCache = createContext<Cache | null>(null);
+
+export function useHistoryCache() {
+  return useContext(TreeCache);
+}
 
 export function P4TreeCacheProvider({children}: {children: ReactNode}) {
-  const [cache] = useState<Trees>(() => ({workspace: new WeakMap(), depot: new WeakMap()}));
+  const [cache] = useState<Cache>(() => ({
+    workspace: new WeakMap(),
+    depot: new WeakMap(),
+    submitted: new WeakMap(),
+    revisions: new WeakMap(),
+  }));
   return <TreeCache.Provider value={cache}>{children}</TreeCache.Provider>;
 }
 

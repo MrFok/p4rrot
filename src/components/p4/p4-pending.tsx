@@ -1,3 +1,4 @@
+import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { onWorkspaceAction } from "@/lib/p4-navigation";
 import { CopyItem, FileItems } from "./p4-menu-items";
 import { groupByIssue } from "@/lib/change-groups";
@@ -41,6 +42,7 @@ import type { P4Changelist } from "@/types/p4";
 import { t, useTranslation } from "@/i18n";
 
 export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boolean; onToggleHistory: () => void }) {
+  const panels = usePanelGroupLayout("p4Pending");
   const { t } = useTranslation();
   const p4 = useP4Pick([
     "busy", "lockFiles", "connection", "createChange", "deleteChange", "deleteSelectedShelf",
@@ -345,7 +347,7 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
 
   return (
     <>
-      <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+      <ResizablePanelGroup {...panels} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="265px" maxSize="68%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between border-b px-2 py-1">

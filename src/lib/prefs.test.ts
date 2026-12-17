@@ -43,6 +43,13 @@ describe("normalizeSidebarOrder", () => {
 });
 
 describe("layouts", () => {
+  it("round trips P4 split sizes and fills missing or malformed groups in legacy preferences", () => {
+    const p4Submitted = { "p4-submitted-list": 31, "p4-submitted-main": 69 };
+    const layouts = normalizePanelLayouts({ p4Submitted, p4Files: { "p4-tree": 100 } });
+    expect(layouts).toEqual({ ...DEFAULT_PANEL_LAYOUTS, p4Submitted });
+    expect(normalizePrefs({ panelLayouts: layouts }).panelLayouts).toEqual(layouts);
+  });
+
   it("treats layouts as equal after rounding", () => {
     expect(sameLayout({ a: 33.333, b: 66.667 }, { a: 33.33, b: 66.67 })).toBe(true);
     expect(sameLayout(null, {})).toBe(true);

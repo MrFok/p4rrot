@@ -15,6 +15,12 @@ export const DEFAULT_PANEL_LAYOUTS: PanelLayouts = {
   stashDetails: { "stash-files": 28, "stash-diff": 72 },
   files: { "files-tree": 22, "files-main": 78 },
   fileHistory: { "file-commits": 42, "file-diff": 58 },
+  p4Files: { "p4-tree": 23, "p4-file-main": 77 },
+  p4Submitted: { "p4-submitted-list": 40, "p4-submitted-main": 60 },
+  p4SubmittedDetails: { "p4-submitted-files": 32, "p4-submitted-diff": 68 },
+  p4FileHistory: { "p4-file-history": 48, "p4-file-detail": 52 },
+  p4Pending: { "p4-pending-tree": 42, "p4-diff": 58 },
+  p4Shelves: { "p4-shelves-list": 40, "p4-shelves-detail": 60 },
 };
 
 export const defaultPrefs: AppPrefs = {
@@ -121,6 +127,12 @@ export function normalizePanelLayouts(value?: Partial<PanelLayouts> | null): Pan
     stashDetails: normalizeLayout(value?.stashDetails, DEFAULT_PANEL_LAYOUTS.stashDetails),
     files: normalizeLayout(value?.files, DEFAULT_PANEL_LAYOUTS.files),
     fileHistory: normalizeLayout(value?.fileHistory, DEFAULT_PANEL_LAYOUTS.fileHistory),
+    p4Files: normalizeLayout(value?.p4Files, DEFAULT_PANEL_LAYOUTS.p4Files),
+    p4Submitted: normalizeLayout(value?.p4Submitted, DEFAULT_PANEL_LAYOUTS.p4Submitted),
+    p4SubmittedDetails: normalizeLayout(value?.p4SubmittedDetails, DEFAULT_PANEL_LAYOUTS.p4SubmittedDetails),
+    p4FileHistory: normalizeLayout(value?.p4FileHistory, DEFAULT_PANEL_LAYOUTS.p4FileHistory),
+    p4Pending: normalizeLayout(value?.p4Pending, DEFAULT_PANEL_LAYOUTS.p4Pending),
+    p4Shelves: normalizeLayout(value?.p4Shelves, DEFAULT_PANEL_LAYOUTS.p4Shelves),
   };
 }
 

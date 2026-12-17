@@ -18,6 +18,9 @@ export function P4Workspace() {
   const [showHistory, setShowHistory] = useState(false);
   const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
 
+  const [session, setSession] = useState({ connection, key: 0 });
+  if (session.connection !== connection) setSession({ connection, key: session.key + 1 });
+
   if (offline) return <P4Offline />;
   if (!connection && !error) return <WorkspaceSkeleton />;
 
@@ -39,7 +42,7 @@ export function P4Workspace() {
   }
 
   return (
-    <div key={JSON.stringify(connection)} className="flex h-full min-h-0 flex-col">
+    <div key={session.key} className="flex h-full min-h-0 flex-col">
       <Suspense fallback={<WorkspaceSkeleton />}>
         <P4Files>
           {view === "workspace" ? null : <P4ViewBoundary key={view}>

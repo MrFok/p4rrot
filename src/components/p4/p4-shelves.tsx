@@ -1,3 +1,4 @@
+import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { ChangeItems, FileItems } from "./p4-menu-items";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { RestoreShelfDialog } from "./p4-restore-shelf-dialog";
@@ -30,6 +31,7 @@ export function P4Shelves() {
 }
 
 function ShelfBrowser() {
+  const panels = usePanelGroupLayout("p4Shelves");
   const { t } = useTranslation();
   const { connection, listShelves, listUsers, listClients, shelfDetail, shelfDiff } = useP4();
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
@@ -118,7 +120,7 @@ function ShelfBrowser() {
   }
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+    <ResizablePanelGroup {...panels} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-shelves-list" defaultSize="40%" minSize="28%" maxSize="56%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <form className="grid shrink-0 gap-1.5 border-b p-2" onSubmit={event => { event.preventDefault(); if (/^#?[1-9]\d*$/.test(query.trim())) void select(query.trim().replace(/^#/, ""), true); }}>

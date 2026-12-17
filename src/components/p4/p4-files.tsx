@@ -1,3 +1,4 @@
+import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { onShowTree, onWorkspaceAction } from "@/lib/p4-navigation";
 import { CopyItem, FileItems } from "./p4-menu-items";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
@@ -42,6 +43,7 @@ import type { P4Connection, P4DirEntry, P4EntryStatus } from "@/types/p4";
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
 
 export function P4Files({ children }: { children?: ReactNode }) {
+  const panels = usePanelGroupLayout("p4Files");
   const { t } = useTranslation();
   const p4 = useP4Pick([
     "setView", "busy", "connection", "fileAction", "filesEpoch", "listDepot",
@@ -252,7 +254,7 @@ export function P4Files({ children }: { children?: ReactNode }) {
         setReveal({ id: ++revealId.current, mode: "workspace", path, dir: false });
       }} /> : null}
       {operation ? <P4OperationDialog key={`${connectionKey}:${operation.kind}:${operation.path}`} operation={operation.kind} path={operation.path} depot={operation.depot} onClose={() => setOperation(null)} /> : null}
-      <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+      <ResizablePanelGroup {...panels} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-tree" defaultSize="23%" minSize="185px" maxSize="38%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <FileTreeFilter

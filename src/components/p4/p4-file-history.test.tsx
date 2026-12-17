@@ -2,18 +2,38 @@
 import { act, StrictMode, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_PANEL_LAYOUTS } from "@/lib/prefs";
+import type { PanelLayout, PanelLayoutId } from "@/types/git";
 import { P4FileHistory } from "./p4-file-history";
+import { P4TreeCacheProvider } from "./p4-tree-cache";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 import type { FileDiff } from "@/types/diff";
 import type { P4Changelist, P4HistoryCursor, P4Revision } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({ filelog: vi.fn(), compareFiles: vi.fn(), revisionDiff: vi.fn(), describeSubmitted: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn() }));
-vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => "" }));
-vi.mock("@/state/p4-context", () => ({ useP4Pick: () => calls }));
+const prefs = { panelLayouts: { ...DEFAULT_PANEL_LAYOUTS } };
+const updatePanelLayout = vi.fn((id: PanelLayoutId, layout: PanelLayout) => {
+  prefs.panelLayouts[id] = layout;
+});
+vi.mock("@/state/workspace-context", () => ({
+  useWorkspaceSelect: (select: (state: { prefs: typeof prefs }) => unknown) => select({ prefs }),
+  useWorkspacePick: () => ({ updatePanelLayout }),
+}));
+let connection = { client: "work" };
+vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ ...calls, connection }) }));
 vi.mock("@/components/p4/p4-diff", () => ({ P4Diff: ({ diff, fileSource }: { diff: FileDiff | null; fileSource?: { path: string; revision: string } }) => <div data-diff-source={JSON.stringify(fileSource)}>{diff?.path}</div> }));
 vi.mock("@/components/p4/p4-get-revision-dialog", () => ({ P4GetRevisionDialog: () => null }));
-vi.mock("@/components/ui/resizable", () => ({ ResizablePanelGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>, ResizablePanel: ({ children }: { children: ReactNode }) => <div>{children}</div>, ResizableHandle: () => null }));
+const resized = { "p4-file-history": 39, "p4-file-detail": 61 };
+vi.mock("@/components/ui/resizable", () => ({
+  ResizablePanelGroup: ({ children, defaultLayout, onLayoutChanged }: {
+    children: ReactNode;
+    defaultLayout?: PanelLayout;
+    onLayoutChanged: (layout: PanelLayout, meta: { isUserInteraction: boolean }) => void;
+  }) => <div data-layout={JSON.stringify(defaultLayout)} onDoubleClick={() => onLayoutChanged(resized, { isUserInteraction: true })}>{children}</div>,
+  ResizablePanel: ({ children, id }: { children: ReactNode; id: string }) => <div id={id}>{children}</div>,
+  ResizableHandle: () => null,
+}));
 
 const revision = (rev: string, change = rev, depotPath = "//depot/app.ts"): P4Revision => ({ rev, change, depotPath, action: "edit", user: "alice", time: 1, description: `Change ${change}` });
 const details = (id: string): P4Changelist => ({ id, user: "alice", client: "work", status: "submitted", description: `Change ${id}`, time: 1, shelved: false, files: ["app.ts", "theme.ts"].map(name => ({ depotPath: `//depot/${name}`, localPath: "", rev: id, action: "edit", binary: false, status: "edit", detail: "", shelved: false })) });
@@ -25,11 +45,41 @@ function button(label: string) { const result = [...document.querySelectorAll("b
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.resetAllMocks();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  prefs.panelLayouts.p4FileHistory = DEFAULT_PANEL_LAYOUTS.p4FileHistory;
   calls.filelog.mockResolvedValue({ revisions: [revision("3"), revision("2")], next: null });
   calls.describeSubmitted.mockImplementation(async id => details(id)); calls.revisionDiff.mockImplementation(async path => diff(path));
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+
+it("saves a File History resize and restores it on remount", async () => {
+  await render();
+  const group = () => container.querySelector<HTMLElement>("[data-layout]")!;
+  expect([...group().children].map(panel => panel.id)).toEqual(Object.keys(DEFAULT_PANEL_LAYOUTS.p4FileHistory));
+  await act(async () => group().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(updatePanelLayout).toHaveBeenCalledWith("p4FileHistory", resized);
+  await act(async () => root.render(null));
+  await render();
+  expect(JSON.parse(group().dataset.layout!)).toEqual(resized);
+});
+
+it("restores the older revision only for the same file and connection", async () => {
+  const visit = (path?: string) => act(async () => root.render(
+    <TooltipProvider><P4TreeCacheProvider>{path && <P4FileHistory key={path} path={path} />}</P4TreeCacheProvider></TooltipProvider>
+  ));
+  const path = "//depot/app.ts";
+  await visit(path);
+  await clickRevision(1);
+  await visit();
+  await visit("//depot/other.ts");
+  expect(calls.describeSubmitted).toHaveBeenLastCalledWith("3");
+  await visit(path);
+  expect(calls.revisionDiff).toHaveBeenLastCalledWith(path, "2");
+  await visit();
+  connection = { ...connection };
+  await visit(path);
+  expect(calls.describeSubmitted).toHaveBeenLastCalledWith("3");
+});
 
 it("shows the clicked revision immediately and lets its changelist files drive the diff", async () => {
   await render(); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "3");

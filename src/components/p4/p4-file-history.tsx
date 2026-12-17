@@ -1,3 +1,5 @@
+import { useHistoryCache } from "./p4-tree-cache";
+import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { P4CompareRevisions, orderedPair, type RevisionPair } from "./p4-compare-revisions";
 import { ChangeItems, CopyItem } from "./p4-menu-items";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,8 +23,10 @@ import type { P4Changelist, P4File, P4HistoryCursor, P4Revision } from "@/types/
 import type { FileDiff } from "@/types/diff";
 
 export function P4FileHistory({ path }: { path: string }) {
+  const panels = usePanelGroupLayout("p4FileHistory");
   const { t } = useTranslation();
-  const { filelog, revisionDiff, describeSubmitted } = useP4Pick(["filelog", "revisionDiff", "describeSubmitted"]);
+  const cache = useHistoryCache()?.revisions;
+  const { connection, filelog, revisionDiff, describeSubmitted } = useP4Pick(["connection", "filelog", "revisionDiff", "describeSubmitted"]);
   const [revisions, setRevisions] = useState<P4Revision[] | null>(null);
   const [next, setNext] = useState<P4HistoryCursor | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,6 +51,11 @@ export function P4FileHistory({ path }: { path: string }) {
   const { viewportRef, start, end, before, after } = useWindowedRows(revisions?.length ?? 0, 32);
 
   const showRevision = useCallback(async (revision: P4Revision) => {
+    if (connection && cache) {
+      const selections = cache.get(connection) ?? new Map<string, P4Revision>();
+      selections.set(path, revision);
+      cache.set(connection, selections);
+    }
     const token = ++detailToken.current;
     setSelected(revision); setPicked(revision.depotPath); setDetail(null); setDetailError(null); setDetailLoading(true);
     try {
@@ -54,7 +63,7 @@ export function P4FileHistory({ path }: { path: string }) {
       if (mounted.current && token === detailToken.current) setDetail(value);
     } catch (caught) { if (mounted.current && token === detailToken.current) setDetailError(p4DisplayError(caught)); }
     finally { if (mounted.current && token === detailToken.current) setDetailLoading(false); }
-  }, [describeSubmitted]);
+  }, [cache, connection, describeSubmitted, path]);
 
   const load = useCallback(async (cursor: P4HistoryCursor | null) => {
     if (!mounted.current || loadingRef.current) return;
@@ -64,10 +73,14 @@ export function P4FileHistory({ path }: { path: string }) {
       if (!mounted.current) return;
       setRevisions((current) => cursor && current ? [...current, ...page.revisions.filter((revision) => !current.some((old) => old.rev === revision.rev && old.depotPath === revision.depotPath))] : page.revisions);
       setNext(page.next);
-      if (!cursor && page.revisions[0]) void showRevision(page.revisions[0]);
+      if (!cursor && page.revisions[0]) {
+        const saved = connection && cache?.get(connection)?.get(path);
+        const match = page.revisions.find(item => item.depotPath === saved?.depotPath && item.rev === saved.rev && item.change === saved.change);
+        void showRevision(match ?? (page.next && saved ? saved : page.revisions[0]));
+      }
     } catch (caught) { if (mounted.current) setError(p4DisplayError(caught)); }
     finally { loadingRef.current = false; if (mounted.current) setLoading(false); }
-  }, [filelog, path, showRevision]);
+  }, [cache, connection, filelog, path, showRevision]);
 
   useEffect(() => {
     mounted.current = true;
@@ -95,7 +108,7 @@ export function P4FileHistory({ path }: { path: string }) {
     return () => { live = false; };
   }, [diffKey, diffPath, diffRev, revisionDiff, attempt]);
 
-  return <><ResizablePanelGroup orientation="vertical" className="min-h-0 min-w-0 flex-1">
+  return <><ResizablePanelGroup {...panels} orientation="vertical" className="min-h-0 min-w-0 flex-1">
     <ResizablePanel id="p4-file-history" defaultSize="48%" minSize="22%" maxSize="75%">
       <div className="absolute inset-0 flex min-h-0 flex-col">
         <div className="flex h-8 shrink-0 items-center gap-2 border-b px-3 text-xs text-muted-foreground"><span>{t("p4.history.revisions")}</span><span className="tabular-nums">{revisions?.length ?? 0}</span>

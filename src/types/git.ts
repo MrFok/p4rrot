@@ -193,7 +193,13 @@ export type PanelLayoutId =
   | "stash"
   | "stashDetails"
   | "files"
-  | "fileHistory";
+  | "fileHistory"
+  | "p4Files"
+  | "p4Submitted"
+  | "p4SubmittedDetails"
+  | "p4FileHistory"
+  | "p4Pending"
+  | "p4Shelves";
 
 export interface PanelLayouts {
   historyShell: PanelLayout;
@@ -204,6 +210,12 @@ export interface PanelLayouts {
   stashDetails: PanelLayout;
   files: PanelLayout;
   fileHistory: PanelLayout;
+  p4Files: PanelLayout;
+  p4Submitted: PanelLayout;
+  p4SubmittedDetails: PanelLayout;
+  p4FileHistory: PanelLayout;
+  p4Pending: PanelLayout;
+  p4Shelves: PanelLayout;
 }
 
 export type GitFileKind = "regular" | "submodule" | "lfs";

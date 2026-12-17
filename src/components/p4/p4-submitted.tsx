@@ -1,9 +1,11 @@
+import { useHistoryCache } from "./p4-tree-cache";
+import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { ChangeItems } from "./p4-menu-items";
 import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { t, useTranslation } from "@/i18n";
-import { useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
 import { AuthorName, ExactTime } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
@@ -36,9 +38,22 @@ interface SubmittedSearch {
   scannedThrough: number | null;
 }
 
+type LoadedDiff = { key: string; diff?: FileDiff | null; error?: string };
+
+export interface SubmittedSnapshot {
+  query: string;
+  picked: string | null;
+  search: SubmittedSearch | null;
+  loadedDiff: LoadedDiff | null;
+  diffAttempt: number;
+  autoLoads: { key: string; count: number };
+}
+
 export type SubmittedHistoryModel = Partial<Pick<ReturnType<typeof useP4>, "submittedError" | "submittedDetailError">> & Pick<ReturnType<typeof useP4>, "submitted" | "submittedHasMore" | "submittedUser" | "submittedClient" | "selectedSubmitted" | "submittedDetail" | "submittedLoading" | "loadSubmitted" | "selectSubmitted" | "setSubmittedFilter" | "searchSubmitted">;
 
 export function P4Submitted({history, historyScope, layout = "columns"}: {history?: SubmittedHistoryModel; historyScope?: string; layout?: "columns" | "stacked"} = {}) {
+  const panels = usePanelGroupLayout("p4Submitted");
+  const details = usePanelGroupLayout("p4SubmittedDetails");
   const stacked = layout === "stacked";
   useTranslation();
   const context = useP4Pick([
@@ -49,14 +64,16 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   ]);
   const p4 = history ? {...context, submittedError: null, submittedDetailError: null, ...history} : context;
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
-  const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState<string | null>(null);
+  const cache = useHistoryCache()?.submitted;
+  const connection = p4.connection;
+  const [saved] = useState(() => !history && connection ? cache?.get(connection) : undefined);
+  const [query, setQuery] = useState(saved?.query ?? "");
+  const [picked, setPicked] = useState<string | null>(saved?.picked ?? null);
   const [users, setUsers] = useState<string[]>([]);
   const [clients, setClients] = useState<string[]>([]);
-  const [search, setSearch] = useState<SubmittedSearch | null>(null);
+  const [search, setSearch] = useState<SubmittedSearch | null>(saved?.search ?? null);
   const [searching, setSearching] = useState(false);
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
-  const connection = p4.connection;
   const scope = connection ? `${connection.port}\n${connection.client}` : "";
   const needle = query.trim().toLowerCase();
   const localMatches = useMemo(() => {
@@ -89,8 +106,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const fileItem = detail?.files.find((item) => item.depotPath === file) ?? null;
   const diffPath = fileItem?.depotPath ?? "";
   const diffRev = fileItem?.rev ?? "";
-  const [diffAttempt, retryDiff] = useState(0);
-  const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff?: FileDiff | null; error?: string } | null>(null);
+  const [diffAttempt, retryDiff] = useState(saved?.diffAttempt ?? 0);
+  const [loadedDiff, setLoadedDiff] = useState<LoadedDiff | null>(saved?.loadedDiff ?? null);
   const revisionDiff = p4.revisionDiff;
   const diffKey = diffPath && diffRev ? JSON.stringify([scope, diffPath, diffRev, diffAttempt]) : "";
   const diff = loadedDiff?.key === diffKey ? loadedDiff.diff ?? null : null;
@@ -106,8 +123,8 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     if (history) return;
     if (!connection || loaded.current.scope === scope) return;
     loaded.current = { scope, users: false, clientsFor: "" };
-    void loadSubmitted(false);
-  }, [connection, history, loadSubmitted, scope]);
+    if (!saved) void loadSubmitted(false);
+  }, [connection, history, loadSubmitted, saved, scope]);
 
   useEffect(() => {
     if (selectedSubmitted || submittedLoading || submitted.length === 0) return;
@@ -115,7 +132,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   }, [selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
 
   useEffect(() => {
-    if (!diffPath || !diffRev) return;
+    if (!diffPath || !diffRev || loadedDiff?.key === diffKey) return;
     const key = diffKey;
     let live = true;
     void revisionDiff(diffPath, diffRev)
@@ -129,7 +146,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
     return () => {
       live = false;
     };
-  }, [diffKey, diffPath, diffRev, revisionDiff]);
+  }, [diffKey, diffPath, diffRev, loadedDiff, revisionDiff]);
 
   function ensureUsers() {
     if (!connection || loaded.current.users) return;
@@ -157,7 +174,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const submittedClient = p4.submittedClient;
 
   useEffect(() => {
-    if (!connection || !needle) return;
+    if (!connection || !needle || remoteReady) return;
     let live = true;
     const timer = window.setTimeout(() => {
       setSearching(true);
@@ -181,7 +198,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
       live = false;
       window.clearTimeout(timer);
     };
-  }, [connection, needle, searchSubmitted, submittedClient, submittedUser]);
+  }, [connection, needle, remoteReady, searchSubmitted, submittedClient, submittedUser]);
 
   async function loadMore() {
     if (paging.current) return;
@@ -229,7 +246,12 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   }
 
   const loadMoreRef = useRef(loadMore);
-  const autoLoads = useRef({ key: "", count: 0 });
+  const autoLoads = useRef(saved?.autoLoads ?? { key: "", count: 0 });
+  useLayoutEffect(() => {
+    if (!history && connection) {
+      cache?.set(connection, { query, picked, search, loadedDiff, diffAttempt, autoLoads: autoLoads.current });
+    }
+  }, [cache, connection, diffAttempt, history, loadedDiff, picked, query, search]);
   useEffect(() => {
     loadMoreRef.current = loadMore;
   });
@@ -256,7 +278,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
   const listBusy = needle ? searching : submittedLoading && !describing;
 
   return (
-    <ResizablePanelGroup orientation={stacked ? "vertical" : "horizontal"} className="min-h-0 min-w-0 flex-1">
+    <ResizablePanelGroup {...panels} orientation={stacked ? "vertical" : "horizontal"} className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-submitted-list" defaultSize={stacked ? "48%" : "40%"} minSize={stacked ? "22%" : "28%"} maxSize={stacked ? "75%" : "56%"}>
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <div className={cn("grid shrink-0 gap-1.5 border-b p-2", stacked && "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)]")}>
@@ -374,7 +396,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
             <p>{p4.submittedDetailError}</p>
             <Button size="sm" variant="outline" onClick={() => void selectSubmitted(selectedSubmitted)}>{t("common.retry")}</Button>
           </div>
-        ) : <ResizablePanelGroup orientation={stacked ? "horizontal" : "vertical"} className="min-h-0 min-w-0">
+        ) : <ResizablePanelGroup {...details} orientation={stacked ? "horizontal" : "vertical"} className="min-h-0 min-w-0">
           <ResizablePanel id="p4-submitted-files" defaultSize={stacked ? "34%" : "32%"} minSize={stacked ? "20%" : "16%"} maxSize={stacked ? "55%" : undefined}>
             <P4ChangeFiles detail={detail} summary={meta} file={file} loading={Boolean(p4.selectedSubmitted && !detail)} binaryPath={diff?.binary ? diff.path : undefined} onSelect={setPicked} onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
           </ResizablePanel>

@@ -3,6 +3,8 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { P4Submitted } from "./p4-submitted";
+import { P4TreeCacheProvider } from "./p4-tree-cache";
+vi.mock("@/state/use-panel-group-layout", () => ({ usePanelGroupLayout: () => ({}) }));
 import { P4Shelves } from "./p4-shelves";
 import { P4Pending } from "./p4-pending";
 import { PendingRestoreShelfDialog, RestoreShelfDialog } from "./p4-restore-shelf-dialog";
@@ -12,7 +14,7 @@ import type { P4Changelist } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({revisionDiff:vi.fn(),listShelves:vi.fn(),shelfDetail:vi.fn(),shelfDiff:vi.fn(),listUsers:vi.fn(),listClients:vi.fn(),previewUnshelve:vi.fn(),restoreShelf:vi.fn(),placeFiles:vi.fn(),selectFile:vi.fn(),setView:vi.fn(),closed:vi.fn()}));
 vi.mock("@/state/p4-context", () => {
-  const model = () => ({...calls,connection:{root:"/workspace",port:"example:1666",user:"alice",client:"main",stream:"//project/dev"},selectedChange:"default",busy:false,
+  const model = () => ({...calls,...submittedModel,connection,selectedChange:"default",busy:false,
     pending:[{...shelf,id:"default",shelved:false,files:[]},{...shelf,files:[]}],pendingShelves:{[shelf.id]:{status:"ready",detail:shelf}}});
   return {useP4:model, useP4Pick:model};
 });
@@ -55,6 +57,46 @@ it("retries failed shelf lists and diffs and invalidates the same shelf on resel
   calls.shelfDiff.mockReturnValueOnce(new Promise(() => {}));
   await select();
   expect(container.textContent).toContain("Reading diff");
+});
+
+let connection = {root:"/workspace",port:"example:1666",user:"alice",client:"main",stream:"//project/dev"};
+const submittedModel = {
+  submitted: [shelf], selectedSubmitted: shelf.id, submittedDetail: shelf,
+  submittedUser: "", submittedClient: "", submittedHasMore: false, submittedLoading: false,
+  loadSubmitted: vi.fn(), selectSubmitted: vi.fn(), setSubmittedFilter: vi.fn(), searchSubmitted: vi.fn(),
+};
+
+it("returns to Submitted with the remote pages and second diff without reloading", async () => {
+  const visit = (visible: boolean) => act(async () => root.render(
+    <TooltipProvider><P4TreeCacheProvider>{visible && <P4Submitted />}</P4TreeCacheProvider></TooltipProvider>
+  ));
+  calls.revisionDiff.mockResolvedValue(null);
+  submittedModel.searchSubmitted
+    .mockResolvedValueOnce({changes:[{...shelf,id:"90",description:"Remote first"}],hasMore:true,scannedThrough:80})
+    .mockResolvedValueOnce({changes:[{...shelf,id:"70",description:"Remote second"}],hasMore:false,scannedThrough:60});
+  vi.useFakeTimers();
+  try {
+    await visit(true);
+    await field("input", "Remote");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(container.textContent).toContain("Remote second");
+    await click("theme.ts");
+    await visit(false);
+    await visit(true);
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(container.querySelector("input")?.value).toBe("Remote");
+    expect(container.textContent).toContain("Remote first");
+    expect(container.textContent).toContain("Remote second");
+    expect(submittedModel.searchSubmitted).toHaveBeenCalledTimes(2);
+    expect(submittedModel.loadSubmitted).toHaveBeenCalledTimes(1);
+    expect(calls.revisionDiff).toHaveBeenCalledTimes(2);
+    expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "1");
+    await visit(false);
+    connection = { ...connection };
+    await visit(true);
+    expect(container.querySelector("input")?.value).toBe("");
+    expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "1");
+  } finally { vi.useRealTimers(); }
 });
 
 it("retries failed submitted lists and descriptions", async () => {
