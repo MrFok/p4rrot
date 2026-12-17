@@ -31,7 +31,7 @@ const state = {
   },
 };
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => state }));
-vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ p4PendingExpanded: { "/work": ["change:52", "shelf:52"] } }) }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => ({}), useWorkspacePick: () => ({ p4PendingExpanded: { "/work": ["change:52", "shelf:52"] } }) }));
 vi.mock("@/state/use-panel-group-layout", () => ({ usePanelGroupLayout: () => ({}) }));
 vi.mock("./p4-diff", () => ({ P4Diff: () => null }));
 vi.mock("./p4-file-view", () => ({ P4FileView: () => null }));

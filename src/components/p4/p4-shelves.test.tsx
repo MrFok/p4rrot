@@ -19,7 +19,7 @@ vi.mock("@/state/p4-context", () => {
     pending:[{...shelf,id:"default",shelved:false,files:[]},{...shelf,files:[]}],pendingShelves:{[shelf.id]:{status:"ready",detail:shelf}}});
   return {useP4:model, useP4Pick:model};
 });
-vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
+vi.mock("@/state/workspace-context", () => ({useWorkspaceSelect: () => ({}), useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:({loading,error,onRetry}:{loading:boolean;error?:string;onRetry?:()=>void}) =>
   loading ? <div>Reading diff</div> : error ? <button onClick={onRetry}>{error}</button> : <div>Diff</div>}));
 vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}));

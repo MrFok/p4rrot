@@ -82,6 +82,7 @@ it("reveals context above the lower change and keeps its offset with a custom fo
   ));
   await render(diff);
   const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  Object.assign(viewport, { scrollTo: ({ top }: ScrollToOptions) => { viewport.scrollTop = top ?? 0; } });
   viewport.scrollTop = 7;
   viewport.scrollLeft = 40;
   const above = control("Expand 20 lines above");
@@ -109,6 +110,7 @@ it("reveals context above the lower change and keeps its offset with a custom fo
 it("anchors the first change when a leading divider is replaced by its full range", async () => {
   await act(async () => root.render(<DiffCode compact diff={{ ...diff, lines: diff.lines.slice(1) }} />));
   const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  Object.assign(viewport, { scrollTo: ({ top }: ScrollToOptions) => { viewport.scrollTop = top ?? 0; } });
   expect(control("Expand 20 lines below")).toBeNull();
   await act(async () => control("Expand all 32 hidden lines").click());
   expect(viewport.scrollTop).toBe(31 * parseFloat(viewport.querySelector("pre")!.style.lineHeight));

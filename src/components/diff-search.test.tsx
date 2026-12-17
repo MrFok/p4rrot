@@ -82,6 +82,7 @@ it("keeps a compact search hit visible while expanding the context on either sid
     await key(document.body, "f", { ctrlKey: true });
     await query("needle");
     const viewport = container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    Object.assign(viewport, { scrollTo: ({ top }: ScrollToOptions) => { viewport.scrollTop = top ?? 0; } });
     expect(viewport.querySelector("mark")?.textContent).toBe("needle");
     expect(viewport.querySelectorAll('[aria-label="Expand all 48 hidden lines"]')).toHaveLength(2);
     await act(async () => viewport.querySelector<HTMLButtonElement>('[aria-label="Expand 20 lines above"]')!.click());

@@ -11,9 +11,6 @@ import { isChange } from "@/lib/diff-select";
 import type { AppPrefs } from "@/types/git";
 import type { P4FileSource, P4OpenedDiff, P4RevisionPage } from "@/types/p4";
 import { ChangeNumber, SubmittedHistoryMarker } from "./change-badge";
-import "@fontsource-variable/geist";
-import "@fontsource-variable/geist-mono";
-import "./p4-file-window.css";
 
 export type FileWindowTarget = { kind: "history"; path: string }
   | Extract<P4FileSource, { kind: "opened" | "revision" | "shelf" }>;
@@ -52,12 +49,12 @@ export default function FileWindow() {
   const history = target.kind === "history";
   const Icon = history ? HistoryIcon : FileDiffIcon;
   return <CodeFontContext.Provider value={display}>
-    <main className="file-window flex h-full min-h-0 flex-col text-sm">
+    <main className="flex h-full min-h-0 flex-col text-sm">
       <header className="flex shrink-0 items-center gap-3 border-b bg-muted/30 px-4 py-3">
         <Icon className="size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <h1 className="flex items-center gap-2 font-medium">
-            {history ? t("p4.fileHistoryAction") : t("p4.diff")}
+            <span>{history ? t("p4.fileHistoryAction") : t("p4.diff")}</span>
             {target.kind === "revision" && <span>#{target.revision}</span>}
             {target.kind === "shelf" && <>{t("p4.shelved")} <ChangeNumber id={target.changeId} /></>}
             {target.kind === "opened" && t("p4.workspace")}

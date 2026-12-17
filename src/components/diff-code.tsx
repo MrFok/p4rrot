@@ -136,7 +136,7 @@ export const DiffCode = memo(function DiffCode({
     const pending = pendingExpansion.current;
     pendingExpansion.current = null;
     if (!pending || !viewport || !compact) return;
-    viewport.scrollTop = pending.top;
+    viewport.scrollTo({ top: pending.top });
     if (!pending.focus) return;
     const divider = viewport.querySelector<HTMLElement>(`[data-gap="${pending.gap}"]`);
     const button = divider?.querySelector<HTMLButtonElement>(`[data-expand="${pending.direction}"]`)
