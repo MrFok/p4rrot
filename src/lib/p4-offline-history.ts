@@ -1,10 +1,18 @@
 import type { P4Changelist } from "@/types/p4";
+import { normalizeRepoPath } from "./format";
 
 type ChangeSummary = Pick<P4Changelist, "id" | "description"> & { files: { depotPath: string }[] };
 export type OfflineChanges = { pending: ChangeSummary[]; submitted: ChangeSummary[] };
 const maxChanges = 100;
 const maxPaths = 200;
-const storageKey = (root: string) => "p4rrot.history.v1." + root;
+const prefix = "p4rrot.history.v1.";
+
+export function rootKeys(namespace: string, root: string) {
+  const normalized = normalizeRepoPath(root);
+  const key = namespace + normalized;
+  return [key, ...Object.keys(localStorage).filter(candidate =>
+    candidate !== key && candidate.startsWith(namespace) && normalizeRepoPath(candidate.slice(namespace.length)) === normalized)];
+}
 
 function summarize(changes: ChangeSummary[]) {
   let remaining = maxPaths;
@@ -21,7 +29,9 @@ function summarize(changes: ChangeSummary[]) {
 
 export function saveOfflineHistory(root: string, changes: OfflineChanges) {
   const saved = { pending: summarize(changes.pending), submitted: summarize(changes.submitted) };
-  localStorage.setItem(storageKey(root), JSON.stringify(saved));
+  const [key, ...aliases] = rootKeys(prefix, root);
+  localStorage.setItem(key, JSON.stringify(saved));
+  for (const alias of aliases) localStorage.removeItem(alias);
   return saved;
 }
 
@@ -34,7 +44,8 @@ function validList(value: unknown): value is ChangeSummary[] {
 
 export function loadOfflineHistory(root: string): OfflineChanges | null {
   try {
-    const data = JSON.parse(localStorage.getItem(storageKey(root)) ?? "null");
+    const raw = rootKeys(prefix, root).map(key => localStorage.getItem(key)).find(value => value !== null);
+    const data = JSON.parse(raw ?? "null");
     return validList(data?.pending) && validList(data?.submitted) ? data : null;
   } catch {
     return null;
@@ -42,5 +53,5 @@ export function loadOfflineHistory(root: string): OfflineChanges | null {
 }
 
 export function forgetOfflineHistory(root: string) {
-  localStorage.removeItem(storageKey(root));
+  for (const key of rootKeys(prefix, root)) localStorage.removeItem(key);
 }

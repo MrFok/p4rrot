@@ -10,7 +10,7 @@ import { joinRoot } from "@/lib/file-search";
 import { gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
 import { onWorkspaceAction } from "@/lib/p4-navigation";
-import { offlineFiles, rememberOfflineFile } from "@/lib/p4-workspace-scan";
+import { offlineFiles, offlineWorkspace, rememberOfflineFile } from "@/lib/p4-workspace-scan";
 import { useP4Pick } from "@/state/p4-context";
 import { useWorkspacePick } from "@/state/workspace-context";
 import type { P4DirEntry } from "@/types/p4";
@@ -29,7 +29,8 @@ function LocalFiles({ root }: { root: string }) {
   const [open, setOpen] = useState(new Set<string>());
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
-  const [edits, setEdits] = useState(() => offlineFiles(root));
+  const [workspace] = useState(() => offlineWorkspace(root));
+  const [edits, setEdits] = useState(() => offlineFiles(workspace));
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const requests = useRef(new Map<string, symbol>());
@@ -67,7 +68,7 @@ function LocalFiles({ root }: { root: string }) {
     try {
       await p4Api.offlineEdit(root, path);
       try {
-        setEdits(rememberOfflineFile(root, path));
+        setEdits(rememberOfflineFile(workspace, path));
       } catch {
         setEdits(current => [...current, path]);
         setError(t("p4.offlineTrackingError"));
@@ -79,7 +80,7 @@ function LocalFiles({ root }: { root: string }) {
       busy.current = false;
       setEditing(false);
     }
-  }, [edits, root, setView, t]);
+  }, [edits, root, workspace, setView, t]);
 
   useEffect(() => onWorkspaceAction("checkout", () => void checkout(selected)), [checkout, selected]);
 

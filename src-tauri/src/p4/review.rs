@@ -27,15 +27,38 @@ pub(super) fn run(connection: &P4Connection, args: &[&str]) -> AppResult<String>
 
 pub(super) fn allow_empty(result: AppResult<String>) -> AppResult<String> {
     result.or_else(|error| {
-        let message = error.to_string().to_lowercase();
-        if message.contains("no file(s)")
-            || message.contains("no such file(s)")
-            || message.contains("no files to reconcile")
-        {
+        let message = error.to_string();
+        if !message.trim().is_empty() && message.lines().all(empty_diagnostic) {
             Ok(String::new())
         } else {
             Err(error)
         }
+    })
+}
+
+fn empty_diagnostic(line: &str) -> bool {
+    let line = line.trim();
+    if line.is_empty() {
+        return true;
+    }
+    let status = line.rsplit_once(" - ").map_or(line, |(_, status)| status);
+    matches!(
+        status.trim_end_matches('.').to_ascii_lowercase().as_str(),
+        "no file(s) to reconcile" | "no files to reconcile" | "no such file(s)"
+    )
+}
+
+fn reconcile_output(output: std::process::Output) -> AppResult<String> {
+    cli::finish_checked(output, |stdout, stderr| {
+        stderr.lines().all(empty_diagnostic)
+            && stdout.lines().all(|line| {
+                empty_diagnostic(line)
+                    || line.strip_prefix("... ").is_some_and(|tag| {
+                        tag.starts_with(|c: char| c.is_ascii_alphabetic())
+                            && !tag.starts_with("code ")
+                            && !tag.starts_with("data ")
+                    })
+            })
     })
 }
 
@@ -169,7 +192,7 @@ pub(super) fn scan_folder(
     args.push(&spec);
     let mut env = env_for(connection);
     env.cwd = folder.to_owned();
-    cli::run_p4_ok(&env, &args, None)
+    run_review(&env, &args)
 }
 
 pub fn preview_reconcile(
@@ -204,7 +227,7 @@ fn review_reconcile_output(
         let get = |name: &str| record.get(name).cloned().unwrap_or_default();
         let action = get("action");
         if !matches!(action.as_str(), "add" | "edit" | "delete") {
-            continue;
+            return Err(AppError::msg(output));
         }
         let path = get("clientFile");
         if !path_is_within(scope, Path::new(&path)) {
@@ -249,6 +272,7 @@ pub fn apply_reconcile(
             .map(|item| (&item.file.path, &item.fingerprint)),
     )?;
     let args = vec![
+        "-ztag".into(),
         "reconcile".to_string(),
         "-e".into(),
         "-a".into(),
@@ -256,7 +280,24 @@ pub fn apply_reconcile(
         "-c".into(),
         change,
     ];
-    run_files(connection, &args, &specs)
+    let output = run_files(connection, &args, &specs)?;
+    verify_reconciled(&reviewed, &output)?;
+    Ok(output)
+}
+
+fn verify_reconciled(reviewed: &[Reviewed<P4ReconcileFile>], output: &str) -> AppResult<()> {
+    let opened: std::collections::HashMap<_, _> = parse_ztag(output)
+        .into_iter()
+        .filter_map(|mut row| Some((row.remove("depotFile")?, row.remove("action")?)))
+        .collect();
+    for item in reviewed {
+        if opened.get(&item.file.depot_path) != Some(&item.file.action) {
+            return Err(AppError::msg(
+                "Perforce did not confirm all selected files.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn run_files(
@@ -280,12 +321,85 @@ pub(super) fn run_files(
         .ok_or_else(|| AppError::msg("Cleanup requires a UTF-8 temporary file path."))?;
     let mut refs = vec!["-x", file];
     refs.extend(args.iter().map(String::as_str));
-    cli::run_p4_ok(&env_for(connection), &refs, None)
+    run_review(&env_for(connection), &refs)
+}
+
+fn run_review(env: &cli::P4Env, args: &[&str]) -> AppResult<String> {
+    let command = match args {
+        ["-x", _, rest @ ..] => rest,
+        _ => args,
+    };
+    if command.starts_with(&["-ztag", "reconcile"]) {
+        reconcile_output(cli::run_p4(env, args, None)?)
+    } else {
+        cli::run_p4_ok(env, args, None)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_zero_does_not_hide_partial_reconcile_refusals() {
+        let accepted = "... depotFile //depot/local.txt\n... action edit\n";
+        let notice = "... //depot/exclusive.txt - also opened by peer@other";
+        let refusal = "//depot/exclusive.txt - can't edit exclusive file already opened";
+        let check = |stdout: &str, stderr: &str| {
+            allow_empty(reconcile_output(std::process::Output {
+                status: std::process::ExitStatus::default(),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: stderr.as_bytes().to_vec(),
+            }))
+        };
+        let error = check(&format!("{accepted}{notice}"), refusal).unwrap_err();
+        assert!(error.to_string().contains(refusal));
+        assert!(check(accepted, refusal).is_err());
+        assert!(check(refusal, "").is_err());
+        assert!(check("", "no file(s) to reconcile.\nPermission denied.").is_err());
+        assert!(check("", "missing/... - no file(s) to reconcile.")
+            .unwrap()
+            .is_empty());
+        assert_eq!(check(accepted, "").unwrap(), accepted);
+    }
+
+    #[test]
+    fn every_selected_file_needs_its_expected_open_action() {
+        let edit = |name: &str| Reviewed {
+            fingerprint: "approved".into(),
+            file: P4ReconcileFile {
+                path: name.into(),
+                depot_path: format!("//depot/{name}"),
+                action: "edit".into(),
+            },
+        };
+        let selected = [edit("one"), edit("two")];
+        let both = "... depotFile //depot/one\n... action edit\n... depotFile //depot/two\n... action edit\n";
+        assert!(verify_reconciled(&selected, both).is_ok());
+        assert!(verify_reconciled(&selected, "").is_err());
+        assert!(verify_reconciled(&selected, &both.replace("two", "one")).is_err());
+        assert!(verify_reconciled(&selected, &both.replacen("edit", "delete", 1)).is_err());
+    }
+
+    #[test]
+    fn only_wholly_empty_diagnostics_are_benign() {
+        let empty = "//depot/sub/... - no file(s) to reconcile.";
+        let check = |message: &str| allow_empty(Err(AppError::msg(message)));
+        assert_eq!(
+            check(&format!("{empty}\r\n\nNo files to reconcile.")).unwrap(),
+            ""
+        );
+        for message in [
+            format!("TCP receive failed.\n{empty}"),
+            format!("{empty}\nPermission denied."),
+            format!("{empty} Server disconnected."),
+            "Permission denied: no file(s) to reconcile.".into(),
+            "no file(s) to reconcile.\n...".into(),
+            "   ".into(),
+        ] {
+            assert!(check(&message).is_err(), "{message}");
+        }
+    }
 
     fn connection(root: &Path) -> P4Connection {
         P4Connection {

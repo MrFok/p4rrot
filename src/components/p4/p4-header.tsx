@@ -19,7 +19,8 @@ export function P4Header() {
   useTranslation();
   const p4 = useP4();
   const { connection, busy } = p4;
-  const needsReview = useSyncExternalStore(watchOfflineEdits, () => !!connection?.root && offlineFolders(connection.root).length > 0);
+  const needsReview = useSyncExternalStore(watchOfflineEdits, () => !!connection?.root &&
+    (offlineFolders(connection).length > 0 || offlineFolders(connection.root).length > 0));
   const { prefs, updatePrefs } = useWorkspacePick(["prefs", "updatePrefs"]);
   const [openAction, setOpenAction] = useState<"sync" | null>(null);
   const [saving, setSaving] = useState(false);

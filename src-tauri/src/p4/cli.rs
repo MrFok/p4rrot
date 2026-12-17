@@ -849,9 +849,17 @@ pub fn run_p4_stream(
 }
 
 fn finish(output: std::process::Output) -> AppResult<String> {
+    finish_checked(output, |_, _| true)
+}
+
+pub(super) fn finish_checked(
+    output: std::process::Output,
+    accept: impl FnOnce(&str, &str) -> bool,
+) -> AppResult<String> {
     let stdout = decode_p4_text(&output.stdout).into_owned();
     let stderr = decode_p4_text(&output.stderr).into_owned();
-    finish_parts(output.status.success(), stdout, stderr)
+    let ok = output.status.success() && accept(&stdout, &stderr);
+    finish_parts(ok, stdout, stderr)
 }
 
 fn finish_parts(ok: bool, stdout: String, stderr: String) -> AppResult<String> {

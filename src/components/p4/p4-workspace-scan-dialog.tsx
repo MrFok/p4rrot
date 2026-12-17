@@ -10,7 +10,10 @@ import { sameRepoPath } from "@/lib/format";
 import { errorMessage, isCancelled } from "@/lib/git";
 import { relativeToRoot } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { addScanFolders, forgetOfflineFolders, offlineFolders } from "@/lib/p4-workspace-scan";
+import {
+  addScanFolders, assignOfflineReminders, forgetOfflineFolders, offlineFiles, offlineFolders,
+  rememberOfflineFolder, retireReconciledFiles,
+} from "@/lib/p4-workspace-scan";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { useP4 } from "@/state/p4-context";
 import type { P4CleanRequest, P4FileApproval } from "@/types/p4";
@@ -61,9 +64,10 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
   const { t } = useTranslation();
   const p4 = useP4();
   const root = p4.connection?.root ?? "";
+  const workspace = p4.connection ?? root;
   const clean = operation === "clean";
   const [request, setRequest] = useState<P4CleanRequest>(() => ({
-    scopes: scope && !sameRepoPath(root, scope) ? [scope] : !clean && !scope ? offlineFolders(root) : [],
+    scopes: scope && !sameRepoPath(root, scope) ? [scope] : !clean && !scope ? offlineFolders(workspace) : [],
     restoreModified: true, restoreMissing: true, removeUntracked: true, includeIgnored: false,
   }));
   const [review, setReview] = useState<ScanResult | null>(null);
@@ -109,12 +113,16 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
     setScanning(true);
     setError("");
     try {
+      const tracked = clean ? [] : offlineFiles(workspace);
+      if (!clean) {
+        for (const path of request.scopes) rememberOfflineFolder(workspace, relativeToRoot(root, path));
+      }
       const onFolder = (path: string) => {
         if (mounted.current && scanRef.current === controller && !controller.signal.aborted) setActiveFolder(path);
       };
       const result = clean ? await p4.previewClean(request, controller.signal, onFolder) : await p4.previewReconcile(request.scopes, controller.signal, onFolder);
       if (mounted.current && !controller.signal.aborted) {
-        if (!clean && result.files.length === 0) forgetOfflineFolders(root, request.scopes);
+        if (!clean && !result.files.length) forgetOfflineFolders(workspace, request.scopes, tracked);
         setReview(result);
         setPicked(new Set(result.files.map(file => file.path)));
       }
@@ -136,14 +144,16 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
       if (clean) await p4.applyClean(request, files, review.fingerprint);
       else {
         await p4.applyReconcile(files, change, review.fingerprint, request.scopes);
-        if (picked.size === review.files.length) forgetOfflineFolders(root, request.scopes);
+        const completed = picked.size === review.files.length ? request.scopes : [];
+        retireReconciledFiles(workspace, files.map(file => file.path), completed);
       }
       if (mounted.current) onClose();
     } catch (caught) {
       if (mounted.current) {
         setReview(null);
         setPicked(new Set());
-        setError(p4DisplayError(caught));
+        setError(errorMessage(caught) === "Perforce did not confirm all selected files."
+          ? t("offlineReview.incomplete") : p4DisplayError(caught));
       }
     } finally {
       applyingRef.current = false;
@@ -175,6 +185,12 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
         {!clean && review.files.length > 0 && <p className="text-xs text-muted-foreground">{t("p4.reconcileReview.hint")}</p>}
       </> : <>
         <section className="grid min-h-0 gap-2">
+          {!clean && !scope && p4.connection && offlineFolders(root).length > 0 &&
+            <Button disabled={blocked} variant="outline" onClick={() => {
+              if (!p4.connection) return;
+              assignOfflineReminders(p4.connection);
+              setRequest({...request, scopes: addScanFolders(root, request.scopes, offlineFolders(workspace)) ?? request.scopes});
+            }}>{t("offlineReview.assign", {client: p4.connection.client})}</Button>}
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-medium">{t("p4.scan.folders")}</h3>
             <Button size="sm" variant="outline" disabled={blocked} onClick={() => void addFolders()}><PlusIcon />{t("p4.scan.addFolders")}</Button>

@@ -272,13 +272,25 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const activeTabRef = useRef(activeTab);
   const reconnectTabs = useRef(new Set<string>());
   const workspaceId = activeTab.kind === "repo" && activeTab.vcs === "perforce" ? activeTab.id : "";
-  const offlineKey = "p4rrot.offline." + workspaceId;
-  const [offlineTabs, setOfflineTabs] = useState<Record<string, boolean>>({});
-  const offline = !!workspaceId && (offlineTabs[workspaceId] ?? localStorage.getItem(offlineKey) === "1");
+  const workspaceRoot = workspaceId && activeTab.kind === "repo" ? activeTab.path : "";
+  const [offlineMode, setOfflineMode] = useState<{id: string; reconnecting: boolean} | null>(null);
+  function offlineKeys(root: string) {
+    const prefix = "p4rrot.offline.p4:";
+    return Object.keys(localStorage).filter(key => key.startsWith(prefix) && sameRepoPath(root, key.slice(prefix.length)));
+  }
+  if (offlineMode && offlineMode.id !== workspaceId) setOfflineMode(null);
+  const offline = useMemo(() => {
+    if (!workspaceId) return false;
+    if (offlineMode?.id === workspaceId && (!offlineMode.reconnecting || loading)) return !offlineMode.reconnecting;
+    return offlineKeys(workspaceRoot).some(key => localStorage.getItem(key) === "1");
+  }, [workspaceId, workspaceRoot, loading, offlineMode]);
   const [offlineViews, setOfflineViews] = useState<Record<string, P4View>>({});
   const offlineView = offlineViews[workspaceId] ?? "pending";
   const activePerforceId = offline ? "" : workspaceId;
   const reviewAfterOpen = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    if (offline) reviewAfterOpen.current.delete(workspaceId);
+  }, [workspaceId, offline]);
   const cachedChanges = offline && session?.tabId === workspaceId ? session : null;
   const visibleSession = usableP4Session(session, activePerforceId, loading, error?.message ?? null);
   const submittedLoading = submittedBusy.has(`${activePerforceId}:list`) || submittedBusy.has(`${activePerforceId}:detail`);
@@ -291,21 +303,24 @@ export function P4Provider({ children }: { children: ReactNode }) {
     setAttempt((value) => value + 1);
   }, []);
 
-  const workOffline = useCallback(() => {
-    if (!workspaceId || mutationOwners.current.has(workspaceId)) return;
+  const workOffline = useCallback(async () => {
+    const { enterOffline } = await import("@/lib/p4-workspace-scan");
+    if (!workspaceId || activeTabRef.current.id !== workspaceId || mutationOwners.current.has(workspaceId)) return;
+    nextToken(pendingTokens.current, workspaceId);
+    nextToken(diffTokens.current, workspaceId);
     reviewAfterOpen.current.delete(workspaceId);
+    enterOffline(workspaceRoot, cache.current.get(workspaceId)?.connection);
     sessionRef.current = null;
     setSession(cache.current.get(workspaceId) ?? null);
     setLoading(false);
     setError(null);
-    setOfflineTabs(previous => ({ ...previous, [workspaceId]: true }));
-    localStorage.setItem(offlineKey, "1");
-  }, [workspaceId, offlineKey]);
+    setOfflineMode({id: workspaceId, reconnecting: false});
+  }, [workspaceId, workspaceRoot]);
 
   const reconnectAndReview = useCallback(() => {
     reviewAfterOpen.current.add(workspaceId);
     reconnect();
-    setOfflineTabs(previous => ({ ...previous, [workspaceId]: false }));
+    setOfflineMode({id: workspaceId, reconnecting: true});
   }, [workspaceId, reconnect]);
 
   useEffect(() => {
@@ -397,7 +412,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   }, [remember]);
 
   const requestDiff = useCallback((current: Session, quiet = false) => {
-    if (current.view !== "pending") return;
+    if (current.view !== "pending" || (quiet && offlineKeys(current.connection.root).some(key => localStorage.getItem(key) === "1"))) return;
     const file = current.selectedFile;
     if (!file || (current.selectedShelved && current.pendingShelves?.[current.selectedChange]?.status !== "ready")) return;
     const whitespace = whitespaceRef.current;
@@ -556,7 +571,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
           if (opened.status !== "ready") throw new Error(t("p4.perforceRejectedThatPassword"));
         }
         publishWorkspace(opened, false);
-        localStorage.removeItem("p4rrot.offline." + target.id);
+        for (const key of offlineKeys(target.path)) localStorage.removeItem(key);
         forgetOfflineHistory(target.path);
         if (reviewAfterOpen.current.delete(target.id) && sameRepoPath(target.path, opened.connection.root)) {
           setScanTarget({ operation: "reconcile", connection: opened.connection, tabId: target.id });
