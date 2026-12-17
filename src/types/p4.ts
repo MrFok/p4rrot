@@ -12,7 +12,16 @@ export interface P4Connection {
   server: string;
 }
 
-export interface P4File {
+export interface P4StatusFlags {
+  stale?: boolean;
+  conflict?: boolean;
+  otherOpen?: boolean;
+  otherLock?: boolean;
+  ourLock?: boolean;
+  shelved?: boolean;
+}
+
+export interface P4File extends P4StatusFlags {
   depotPath: string;
   localPath: string;
   action: string;
@@ -75,7 +84,7 @@ export interface P4Location {
   local: string;
 }
 
-export interface P4DirEntry {
+export interface P4DirEntry extends P4StatusFlags {
   ignored: boolean;
   name: string;
   path: string;
@@ -84,7 +93,7 @@ export interface P4DirEntry {
   detail: string;
 }
 
-export interface P4EntryStatus {
+export interface P4EntryStatus extends P4StatusFlags {
   path: string;
   status: string;
   detail: string;

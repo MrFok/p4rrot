@@ -10,7 +10,9 @@ import { useWindowedRows } from "@/lib/use-windowed-rows";
 
 const FILE_ROW_HEIGHT = 24;
 
-export type PendingFile = {
+import type { P4StatusFlags } from "@/types/p4";
+
+export type PendingFile = P4StatusFlags & {
   depotPath: string;
   action: string;
   shelved: boolean;
@@ -90,7 +92,13 @@ export function PendingFiles({
         onPointerDown={(event) => onPointerDown(event, drag)}
         onContextMenu={() => onContextMenu?.(drag)}
       >
-        <FileStatusIcon status={file.status || p4ActionStatus(file.action)} className="mr-1" />
+        <FileStatusIcon status={file.status || p4ActionStatus(file.action)} className="mr-1"
+          stale={file.stale ?? /^Not (latest|synced)$/m.test(file.detail)}
+          conflict={file.conflict ?? /^Needs resolve$/m.test(file.detail)}
+          otherOpen={file.otherOpen ?? /^Opened by /m.test(file.detail)}
+          otherLock={file.otherLock ?? /^Locked by (?!you$)/m.test(file.detail)}
+          ourLock={file.ourLock ?? /^Locked by you$/m.test(file.detail)}
+          shelved={file.shelved} />
         <span className="min-w-0 flex-1 truncate font-mono">{depotBase(file.depotPath)}</span>
       </button>
     );

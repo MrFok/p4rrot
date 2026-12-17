@@ -122,7 +122,6 @@ export function CommandCenter() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
-      if (event.key === "F5" || SHORTCUTS.workspaceTree.some(combo => matchesCombo(event, combo))) event.preventDefault();
       const otherDialog = panelRef.current !== "palette" && document.querySelector('[role="dialog"]') !== null;
       if (SHORTCUTS.palette.some((combo) => matchesCombo(event, combo))) {
         if (otherDialog) return;
