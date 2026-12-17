@@ -6,5 +6,4 @@ export const diagnosticsApi = {
   clear: () => invoke<void>("clear_diagnostic_logs"),
   export: (destination: string) => invoke<DiagnosticExport>("export_diagnostic_logs", { destination }),
   openDirectory: () => invoke<void>("open_diagnostic_directory"),
-  openIssues: () => invoke<void>("open_diagnostic_issues"),
 };

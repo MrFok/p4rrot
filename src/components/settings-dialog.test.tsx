@@ -10,13 +10,12 @@ import type { loadSettingsData } from "@/lib/settings-data";
 
 const actions = vi.hoisted(() => ({load:vi.fn(),update:vi.fn()}));
 const prefs = {...defaultPrefs,editorId:"vscode",terminalId:"terminal"};
-vi.mock("@/state/git-context", () => ({useGitPick:() => ({prefs,updatePrefs:actions.update})}));
+vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({prefs,updatePrefs:actions.update})}));
 vi.mock("@/lib/settings-data", () => ({loadSettingsData:actions.load}));
 vi.mock("next-themes", () => ({useTheme:() => ({theme:"dark",setTheme:vi.fn()})}));
-vi.mock("@/state/use-analytics", () => ({useAnalyticsSessionAllowed:() => false}));
 let root:Root,container:HTMLDivElement,resolve:(data:Awaited<ReturnType<typeof loadSettingsData>>) => void;
 function data(editorAvailable=true): Awaited<ReturnType<typeof loadSettingsData>> {
-  return {prefs,identity:{name:"Alice",email:"alice@example.com"},editors:[{id:"system",name:"System default app",available:true},{id:"vscode",name:"Visual Studio Code",available:editorAvailable}],terminals:[{id:"auto",name:"System default",available:true},{id:"terminal",name:"Terminal",available:true}],tools:{diffTool:"",mergeTool:""},guiTools:[],gitExecutables:{pathGit:null,active:null},p4Executables:{pathP4:null,active:null},incomplete:false};
+  return {prefs,editors:[{id:"system",name:"System default app",available:true},{id:"vscode",name:"Visual Studio Code",available:editorAvailable}],terminals:[{id:"auto",name:"System default",available:true},{id:"terminal",name:"Terminal",available:true}],guiTools:[],p4Executables:{pathP4:null,active:null},incomplete:false};
 }
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
@@ -25,7 +24,7 @@ beforeEach(() => {
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
 afterEach(async () => {await act(async () => root.unmount());container.remove();vi.unstubAllGlobals();});
-async function render(section:"general"|"git"|"perforce"="general") {await act(async () => root.render(<TooltipProvider><SettingsDialog open initialSection={section} onOpenChange={() => {}} /></TooltipProvider>));}
+async function render(section:"general"|"perforce"="general") {await act(async () => root.render(<TooltipProvider><SettingsDialog open initialSection={section} onOpenChange={() => {}} /></TooltipProvider>));}
 async function click(text:string) {await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === text)!.click());}
 
 it("shows loading placeholders instead of temporary application and preference values", async () => {
@@ -46,34 +45,30 @@ it("preserves the configured application label when it is unavailable", async ()
   expect(document.querySelector('#editor-app')?.textContent).not.toContain("System default app");
 });
 
-it("keeps provider choices in their Git and Perforce settings sections", async () => {
-  await render("git");expect(document.querySelector('[aria-label="Loading Author avatars"]')).not.toBeNull();
+it("offers Perforce settings without Git setup", async () => {
+  await render();
   await act(async () => resolve(data()));
-  const avatars = document.querySelector('button[aria-labelledby]') as HTMLButtonElement;
-  expect(avatars.textContent).toContain("Auto");await act(async () => avatars.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true})));
-  expect([...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent)).toEqual(["Auto","Built-in","GitHub","GitLab"]);
-  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
+  expect(document.body.textContent).not.toContain("Git");
   await click("Perforce");
   const choice = document.querySelector('button[aria-labelledby]') as HTMLButtonElement;
   expect(choice.textContent).toContain("Built-in");await act(async () => choice.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true})));
   expect([...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent)).toEqual(["Built-in"]);
 });
 
-it.each(["git", "perforce"] as const)("saves the selected %s executable independently", async section => {
+it("saves the selected Perforce executable", async () => {
   const loaded = data();
   loaded.prefs = { ...prefs, extraGitPaths: ["/custom/git"], extraP4Paths: ["/custom/p4"] };
-  loaded.gitExecutables = { pathGit: "/bin/git", active: "/bin/git" };
   loaded.p4Executables = { pathP4: "/bin/p4", active: "/bin/p4" };
   actions.update.mockImplementation(async value => value);
-  await render(section);
+  await render("perforce");
   await act(async () => resolve(loaded));
-  const tool = section === "git" ? "git" : "p4";
+  const tool = "p4";
   const picker = [...document.querySelectorAll("button")].find(button => button.textContent?.includes("/bin/" + tool))!;
   await act(async () => picker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
   const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "/custom/" + tool)!;
   await act(async () => option.click());
   expect(actions.update).toHaveBeenCalledWith(expect.objectContaining({
-    gitPath: section === "git" ? "/custom/git" : "",
-    p4Path: section === "perforce" ? "/custom/p4" : "",
+    gitPath: "",
+    p4Path: "/custom/p4",
   }));
 });

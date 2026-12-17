@@ -1,3 +1,5 @@
+import { ChangeItems, FileItems } from "./p4-menu-items";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { RestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName, ShelfFilePath } from "./p4-path-labels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -126,8 +128,8 @@ function ShelfBrowser() {
           <div className="min-h-0 flex-1 overflow-auto p-1">
             <div className="grid grid-cols-[auto_minmax(0,1fr)_fit-content(48%)] gap-x-2">
               {changes.map(entry => (
+                <ContextMenu key={entry.id}><ContextMenuTrigger asChild>
                 <button
-                  key={entry.id}
                   type="button"
                   aria-pressed={detail?.id === entry.id}
                   onClick={() => void select(entry.id)}
@@ -137,6 +139,10 @@ function ShelfBrowser() {
                   <span className="min-w-0 truncate text-xs" title={entry.description}>{changeSummary(entry.description)}</span>
                   <AuthorName name={entry.user} title={entry.user} vcs="perforce" className="w-auto min-w-0" />
                 </button>
+                </ContextMenuTrigger><ContextMenuContent>
+                  <ContextMenuItem onSelect={() => void select(entry.id)}>{t("p4.viewShelf")}</ContextMenuItem>
+                  <ChangeItems id={entry.id} description={entry.description} submitted={false} />
+                </ContextMenuContent></ContextMenu>
               ))}
             </div>
             {loading ? <p role="status" className="p-5 text-center text-xs text-muted-foreground">{t("p4.shelves.loading")}</p> : !changes.length ? <p role="status" className="p-5 text-center text-xs text-muted-foreground">{t("p4.shelves.empty")}</p> : null}
@@ -167,10 +173,12 @@ function ShelfBrowser() {
                     <span className="min-w-0 flex-1 truncate">{t("p4.streamWork.shelved")}</span>
                     <P4StreamName path={detail.shelvedStream.path} />
                   </button> : null}
-                  {detail.files.map(entry => <button key={entry.depotPath} type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
+                  {detail.files.map(entry => <ContextMenu key={entry.depotPath}><ContextMenuTrigger asChild><button type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
                     <FileStatusIcon status={p4ActionStatus(entry.action)} />
                     <ShelfFilePath path={entry.depotPath} directory={directory} />
-                  </button>)}
+                  </button></ContextMenuTrigger><ContextMenuContent>
+                    <FileItems path={entry.depotPath} source={{ kind: "shelf", path: entry.depotPath, changeId: detail.id }} />
+                  </ContextMenuContent></ContextMenu>)}
                 </div>
               </div>
             </ResizablePanel>

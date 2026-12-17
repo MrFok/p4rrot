@@ -23,21 +23,21 @@ describe("settings recovery", () => {
     vi.mocked(gitApi.getGitIdentity).mockRejectedValue(new Error(GIT_MISSING));
     vi.mocked(gitApi.getToolConfig).mockRejectedValue(new Error(GIT_MISSING));
     const result = await loadSettingsData();
-    expect(result.identity).toBeNull();
-    expect(result.tools).toBeNull();
-    expect(result.gitExecutables).toEqual({ pathGit: null, active: null });
+    expect(gitApi.getGitIdentity).not.toHaveBeenCalled();
+    expect(gitApi.getToolConfig).not.toHaveBeenCalled();
+    expect(gitApi.gitExecutables).not.toHaveBeenCalled();
     expect(result.p4Executables).toEqual({ pathP4: null, active: null });
     expect(result.editors?.[0].id).toBe("system");
     expect(result.prefs).toBe(defaultPrefs);
-    expect(result.incomplete).toBe(true);
+    expect(result.incomplete).toBe(false);
   });
 
   it("does not discard successful settings after an unrelated native discovery failure", async () => {
     vi.mocked(gitApi.listTerminals).mockRejectedValue(new Error("Discovery failed"));
     const result = await loadSettingsData();
     expect(result.terminals).toBeNull();
-    expect(result.identity?.email).toBe("alice@example.com");
-    expect(result.tools).toEqual({ diffTool: "", mergeTool: "" });
+    expect(gitApi.getGitIdentity).not.toHaveBeenCalled();
+    expect(gitApi.getToolConfig).not.toHaveBeenCalled();
     expect(result.incomplete).toBe(true);
   });
 

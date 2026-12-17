@@ -19,9 +19,9 @@ export function P4DialogHost() {
     {workspaceOpen && connection && <P4WorkspaceDialog key={JSON.stringify(connection)} />}
     {integration && <P4IntegrationDialog key={JSON.stringify([connection,integration.initial])} initial={integration.initial} onClose={integration.close} />}
     {stream && <P4StreamDialog key={JSON.stringify([connection,stream.initial])} initial={stream.initial} onClose={stream.close} />}
-    {scan && <P4WorkspaceScanDialog key={scan.key} operation={scan.operation} scope={scan.scope} onClose={scan.close} />}
+    {scan && connection && <P4WorkspaceScanDialog key={scan.key} operation={scan.operation} scope={scan.scope} onClose={scan.close} />}
     {switchStream && <P4SwitchDialog key={JSON.stringify([connection,switchStream.target])} initialTarget={switchStream.target} onClose={switchStream.close} />}
     {update && <P4SwitchUpdateDialog stream={update.stream} disabled={update.disabled} onClose={update.close} onUpdate={update.apply} />}
-    <P4LoginDialog open={login.open} client={login.client} port={login.port} onCancel={() => login.finish(null)} onSubmit={login.finish} />
+    {login && <P4LoginDialog key={JSON.stringify(login.connection)} {...login} />}
   </>;
 }

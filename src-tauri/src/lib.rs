@@ -8,6 +8,7 @@ mod error;
 mod file_tools;
 mod fsutil;
 mod git;
+mod local_file;
 mod locate;
 mod network;
 mod p4;
@@ -150,11 +151,6 @@ async fn export_diagnostic_logs(
 #[tauri::command]
 async fn open_diagnostic_directory(app: AppHandle) -> AppResult<()> {
     blocking(move || diagnostics::open_directory(&app)).await
-}
-
-#[tauri::command]
-async fn open_diagnostic_issues() -> AppResult<()> {
-    blocking(diagnostics::open_issues).await
 }
 
 #[tauri::command]
@@ -2294,8 +2290,22 @@ async fn p4_file_action(
 }
 
 #[tauri::command]
-async fn p4_login(connection: p4::P4Connection, password: String) -> AppResult<()> {
-    blocking(move || p4::login(&connection, &password)).await
+async fn p4_offline_list(root: String, relative: String) -> AppResult<Vec<p4::P4DirEntry>> {
+    blocking(move || p4::offline_list(&root, &relative)).await
+}
+
+#[tauri::command]
+async fn p4_offline_edit(root: String, relative: String) -> AppResult<()> {
+    blocking(move || p4::offline_edit(&root, &relative)).await
+}
+
+#[tauri::command]
+async fn p4_login(
+    connection: p4::P4Connection,
+    password: String,
+    code: Option<String>,
+) -> AppResult<p4::LoginStep> {
+    blocking(move || p4::login(&connection, &password, code.as_deref().unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -2415,10 +2425,12 @@ fn save_panel_layouts(
 }
 
 fn apply_prefs(mut prefs: AppPrefs, app: &AppHandle) -> AppResult<AppPrefs> {
-    let extras = std::mem::take(&mut prefs.extra_git_paths);
-    let (git_path, extra_git_paths) = git::prepare_git_prefs(&prefs.git_path, extras)?;
-    prefs.git_path = git_path;
-    prefs.extra_git_paths = extra_git_paths;
+    if desktop_command_enabled("open_repository") {
+        let extras = std::mem::take(&mut prefs.extra_git_paths);
+        let (git_path, extra_git_paths) = git::prepare_git_prefs(&prefs.git_path, extras)?;
+        prefs.git_path = git_path;
+        prefs.extra_git_paths = extra_git_paths;
+    }
     let p4_extras = std::mem::take(&mut prefs.extra_p4_paths);
     let (p4_path, extra_p4_paths) = p4::prepare_p4_prefs(&prefs.p4_path, p4_extras)?;
     prefs.p4_path = p4_path;
@@ -2428,7 +2440,9 @@ fn apply_prefs(mut prefs: AppPrefs, app: &AppHandle) -> AppResult<AppPrefs> {
     prefs.p4_charset = p4::normalize_charset(&prefs.p4_charset);
     let saved = prefs::save_prefs(app, prefs)?;
     avatars::preferences_changed(&saved);
-    git::set_git_executable(&saved.git_path);
+    if desktop_command_enabled("open_repository") {
+        git::set_git_executable(&saved.git_path);
+    }
     p4::set_p4_executable(&saved.p4_path);
     Ok(saved)
 }
@@ -2516,7 +2530,7 @@ fn macos_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::men
     // Close Window is omitted. Command-W closes the repository tab.
     let app_menu = Submenu::with_items(
         app,
-        "RebaseRaven",
+        "p4rrot",
         true,
         &[
             &PredefinedMenuItem::about(app, None, None)?,
@@ -2587,13 +2601,70 @@ fn silence_browser_shortcuts(window: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 fn silence_browser_shortcuts(_window: &tauri::WebviewWindow) {}
 
+fn desktop_command_enabled(command: &str) -> bool {
+    command.starts_with("p4_")
+        || matches!(
+            command,
+            "check_p4_executable"
+                | "get_author_avatar"
+                | "list_recents"
+                | "forget_recent"
+                | "load_session"
+                | "save_session"
+                | "reserve_activity"
+                | "cancel_activity"
+                | "open_in_file_manager"
+                | "open_mailto"
+                | "open_external_url"
+                | "reveal_in_file_manager"
+                | "list_terminals"
+                | "list_editors"
+                | "open_in_editor"
+                | "open_diff_document"
+                | "list_gui_tools"
+                | "gui_tool_found"
+                | "detect_repository"
+                | "get_prefs"
+                | "set_prefs"
+                | "save_panel_layouts"
+                | "open_in_terminal"
+                | "sync_window_chrome"
+        )
+}
+
+fn perforce_handler(
+    dispatch: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    move |request| desktop_command_enabled(request.message.command()) && dispatch(request)
+}
+
+#[test]
+fn perforce_client_command_boundary() {
+    for command in [
+        "p4_open",
+        "p4_submit",
+        "check_p4_executable",
+        "save_session",
+    ] {
+        assert!(desktop_command_enabled(command));
+    }
+    for command in [
+        "clone_repository",
+        "open_repository",
+        "answer_askpass",
+        "install_update",
+        "set_git_identity",
+    ] {
+        assert!(!desktop_command_enabled(command));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut context = tauri::generate_context!();
     platform::configure_main_webview(context.config_mut());
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(WatchState::default())
         .manage(file_tools::ExternalFiles::default())
         .manage(updater::UpdateManager::default());
@@ -2620,10 +2691,11 @@ pub fn run() {
             app.manage(SaveQueue::start()?);
             let _ = diagnostics::initialize(app.handle());
             if let Ok(prefs) = prefs::load_prefs(app.handle()) {
-                git::set_git_executable(&prefs.git_path);
                 p4::set_p4_executable(&prefs.p4_path);
             }
-            askpass::start(app.handle());
+            if desktop_command_enabled("answer_askpass") {
+                askpass::start(app.handle());
+            }
             if let Some(window) = app.get_webview_window("main") {
                 apply_window_chrome(&window, true);
                 #[cfg(not(windows))]
@@ -2651,14 +2723,13 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(perforce_handler(tauri::generate_handler![
             initialize_repository,
             get_author_avatar,
             get_diagnostic_summary,
             clear_diagnostic_logs,
             export_diagnostic_logs,
             open_diagnostic_directory,
-            open_diagnostic_issues,
             updater::get_update_state,
             updater::check_for_update,
             updater::install_update,
@@ -2865,6 +2936,8 @@ pub fn run() {
             p4_preview_undo,
             p4_apply_undo,
             p4_login,
+            p4_offline_list,
+            p4_offline_edit,
             p4_check_connection,
             p4_list_streams,
             p4_list_depot_dirs,
@@ -2883,9 +2956,9 @@ pub fn run() {
             open_in_terminal,
             sync_watches,
             sync_window_chrome
-        ])
+        ]))
         .build(context)
-        .expect("error while building RebaseRaven")
+        .expect("error while building p4rrot")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<SaveQueue>().finish();

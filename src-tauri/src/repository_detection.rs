@@ -29,7 +29,11 @@ pub enum RepoDetection {
 
 pub fn detect_repository(path: &str) -> AppResult<RepoDetection> {
     let start = existing_dir(path)?;
-    let git = git_root(&start)?;
+    let git = if crate::desktop_command_enabled("open_repository") {
+        git_root(&start)?
+    } else {
+        None
+    };
     let p4 = match p4::probe_workspace(&start) {
         Ok(value) => value,
         Err(AppError::P4Missing) if git.is_some() => None,

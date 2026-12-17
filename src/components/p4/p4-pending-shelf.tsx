@@ -31,7 +31,7 @@ export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggl
   const header = (
     <button type="button" className="flex h-7 w-full items-center gap-1.5 rounded-md pr-2 pl-7 text-left hover:bg-muted/70" onClick={onToggle} aria-expanded={open}>
       <ChevronDownIcon className={cn("size-3.5 text-muted-foreground transition-transform", !open && "-rotate-90")} />
-      <span className="text-xs font-medium">{t("p4.shelved")}</span>
+      <span className={cn("text-xs font-medium", exists && "text-violet-700 dark:text-violet-300")}>{t("p4.shelved")}</span>
       {count !== null ? <span className="tabular-nums text-xs text-muted-foreground">{count}</span> : null}
     </button>
   );

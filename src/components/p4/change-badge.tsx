@@ -30,17 +30,17 @@ export function SubmittedHistoryMarker({ before, after, className }: { before: b
 
 export function ChangelistMarker({ opened = false, shelved = false, conflict = false, className }: ChangeState & { className?: string }) {
   const { t } = useTranslation();
-  const label = [conflict && t("p4.status.needsResolve"), shelved && t("p4.shelved")].filter(Boolean).join(" · ");
+  const label = [opened && t("p4.hasChanges"), conflict && t("p4.status.needsResolve"), shelved && t("p4.shelved")].filter(Boolean).join(" · ");
   const filled = opened && !conflict;
   const marker = (
     <span className={cn("inline-flex size-4 shrink-0", className)} role={label ? "img" : undefined}
       aria-label={label || undefined} aria-hidden={!label}>
       <svg aria-hidden width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
         strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round"
-        className={cn("size-full", conflict ? "text-status-warning" : "text-muted-foreground")}>
+        className={cn("size-full", conflict ? "text-status-warning" : shelved ? "text-violet-700 dark:text-violet-300" : opened ? "text-blue-700 dark:text-sky-400" : "text-muted-foreground")}>
         <path d="M8 1.5 15 14.5H1Z" fill={filled && !shelved ? "currentColor" : "none"} />
         {shelved && <>
-          {filled && <path d="m8 1.5 5 9.25H3Z" fill="currentColor" stroke="none" />}
+          {filled && <path className="text-blue-700 dark:text-sky-400" d="m8 1.5 5 9.25H3Z" fill="currentColor" stroke="none" />}
           <path d="M3 10.75h10" />
         </>}
         {conflict && <g transform={shelved ? undefined : "translate(0 1.25)"}>

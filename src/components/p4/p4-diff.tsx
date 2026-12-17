@@ -1,6 +1,6 @@
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { PathLabel } from "@/components/path-label";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useP4Pick } from "@/state/p4-context";
 import type { TextPair, DiffToolSource } from "@/lib/diff-tools";
 import { t, useTranslation } from "@/i18n";
@@ -67,7 +67,9 @@ export function P4Diff({
   }, [prefs.diffIgnoreWhitespace, originalDiff, path, before, after]);
   const loading = originalLoading;
 
-  const sideBySide = prefs.diffSplit;
+  const [comparisonSplit, setComparisonSplit] = useState(true);
+  const compare = fileSource?.kind === "compare";
+  const sideBySide = compare ? comparisonSplit : prefs.diffSplit;
   const image = Boolean(fileSource && diff && isImagePath(diff.path));
   const frame = chrome ? "absolute inset-0" : "min-h-0 flex-1";
   if (loading && !diff) {
@@ -95,9 +97,9 @@ export function P4Diff({
           >
             {diff.path ? <PathLabel path={diff.path} /> : t("p4.diff")}
           </button>
-          <DiffToolbar textual={!diff.binary && !image} source={source} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} split={sideBySide} />
+          <DiffToolbar allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} split={sideBySide} />
         </div>
-      ) : <div className="flex h-8 shrink-0 items-center justify-end border-b px-2"><DiffToolbar textual={!diff.binary && !image} source={source} split={sideBySide} /></div>}
+      ) : <div className="flex h-8 shrink-0 items-center justify-end border-b px-2"><DiffToolbar allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} split={sideBySide} /></div>}
       <DiffSearchBar />
       {captions && sideBySide && !diff.binary && !image ? (
         <div className="grid shrink-0 grid-cols-2 border-b text-xs text-muted-foreground">

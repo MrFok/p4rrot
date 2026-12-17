@@ -1,5 +1,7 @@
+import { P4CompareRevisions, orderedPair, type RevisionPair } from "./p4-compare-revisions";
+import { ChangeItems, CopyItem } from "./p4-menu-items";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DownloadIcon, ExternalLinkIcon, LoaderCircleIcon } from "lucide-react";
+import { DownloadIcon, FileDiffIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "@/i18n";
 import { AuthorName, ExactTime } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
@@ -20,7 +22,7 @@ import type { FileDiff } from "@/types/diff";
 
 export function P4FileHistory({ path }: { path: string }) {
   const { t } = useTranslation();
-  const { filelog, revisionDiff, describeSubmitted, selectSubmitted, setView } = useP4Pick(["filelog", "revisionDiff", "describeSubmitted", "selectSubmitted", "setView"]);
+  const { filelog, revisionDiff, describeSubmitted } = useP4Pick(["filelog", "revisionDiff", "describeSubmitted"]);
   const [revisions, setRevisions] = useState<P4Revision[] | null>(null);
   const [next, setNext] = useState<P4HistoryCursor | null>(null);
   const [loading, setLoading] = useState(true);
@@ -32,6 +34,12 @@ export function P4FileHistory({ path }: { path: string }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [loadedDiff, setLoadedDiff] = useState<{ key: string; diff: FileDiff | null; error?: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [pair, setPair] = useState<RevisionPair | null>(null);
+  function compare(revision: P4Revision) {
+    const index = revisions?.indexOf(revision) ?? -1;
+    const older = revisions?.[index + 1];
+    setPair(older ? orderedPair(older, revision) : { left: revision, right: null });
+  }
   const [revisionTarget, setRevisionTarget] = useState<P4RevisionTarget | null>(null);
   const mounted = useRef(false);
   const loadingRef = useRef(false);
@@ -87,21 +95,30 @@ export function P4FileHistory({ path }: { path: string }) {
     return () => { live = false; };
   }, [diffKey, diffPath, diffRev, revisionDiff, attempt]);
 
-  function openChange(change: string) { setView("submitted"); void selectSubmitted(change); }
-
   return <><ResizablePanelGroup orientation="vertical" className="min-h-0 min-w-0 flex-1">
     <ResizablePanel id="p4-file-history" defaultSize="48%" minSize="22%" maxSize="75%">
       <div className="absolute inset-0 flex min-h-0 flex-col">
-        <div className="flex h-8 shrink-0 items-center gap-2 border-b px-3 text-xs text-muted-foreground"><span>{t("p4.history.revisions")}</span><span className="tabular-nums">{revisions?.length ?? 0}</span></div>
+        <div className="flex h-8 shrink-0 items-center gap-2 border-b px-3 text-xs text-muted-foreground"><span>{t("p4.history.revisions")}</span><span className="tabular-nums">{revisions?.length ?? 0}</span>
+          {selected && <Button size="xs" variant="ghost" className="ml-auto" onClick={() => compare(selected)}><FileDiffIcon />{t("p4.compareRevisions")}</Button>}
+        </div>
         <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto p-1" onScroll={(event) => { const node = event.currentTarget; if (next && !error && node.scrollTop + node.clientHeight >= node.scrollHeight - 100) void load(next); }}>
           {loading && !revisions ? <HistorySkeleton fill label={t("p4.loadingHistory")} /> : revisions?.length === 0 ? <p className="p-3 text-xs text-muted-foreground">{t("p4.noRevisions")}</p> : <>
             <div aria-hidden style={{ height: before }} />
             {revisions?.slice(start, end).map((revision, index) => <ContextMenu key={`${revision.depotPath}#${revision.rev}`}><ContextMenuTrigger asChild>
-              <button type="button" title={revision.depotPath} aria-pressed={selected?.rev === revision.rev && selected.depotPath === revision.depotPath} className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-muted/70", selected?.rev === revision.rev && selected.depotPath === revision.depotPath && "bg-muted")} onClick={() => void showRevision(revision)}>
+              <button type="button" title={revision.depotPath} aria-pressed={selected?.rev === revision.rev && selected.depotPath === revision.depotPath} className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-muted/70", selected?.rev === revision.rev && selected.depotPath === revision.depotPath && "bg-muted")} onClick={event => {
+                if ((event.ctrlKey || event.metaKey) && selected && selected !== revision) setPair(orderedPair(selected, revision));
+                else void showRevision(revision);
+              }}>
                 <SubmittedHistoryMarker before={start + index > 0} after={start + index < revisions.length - 1 || !!next} /><span className="w-10 shrink-0 font-mono text-xs">#{revision.rev}</span><ChangeNumber id={revision.change} /><span className="min-w-0 flex-1 truncate text-xs">{changeSummary(revision.description) || t("p4.noDescription")}</span><AuthorName vcs="perforce" name={revision.user} /><ExactTime time={revision.time} />
               </button></ContextMenuTrigger><ContextMenuContent>
+                <ContextMenuItem onSelect={() => compare(revision)}><FileDiffIcon />{t("p4.compareRevisions")}</ContextMenuItem>
+                {selected && revision !== selected && <ContextMenuItem onSelect={() => setPair(orderedPair(selected, revision))}>
+                  <FileDiffIcon />{t("p4.diffSelected", { revision: selected.rev })}</ContextMenuItem>}
+                <ContextMenuItem onSelect={() => setPair({ left: revision, right: null })}><FileDiffIcon />{t("p4.diffWorkspace")}</ContextMenuItem>
                 <ContextMenuItem onClick={() => setRevisionTarget({path:revision.depotPath,recursive:false,revision:revision.rev})}><DownloadIcon />{t("p4.getRevision")}</ContextMenuItem>
-                <ContextMenuSeparator /><ContextMenuItem onClick={() => openChange(revision.change)}><ExternalLinkIcon />{t("p4.history.openChange")}</ContextMenuItem>
+                <ContextMenuSeparator />
+                <ChangeItems id={revision.change} description={revision.description} />
+                <CopyItem value={revision.depotPath + "#" + revision.rev} label={t("p4.copyRevision")} />
               </ContextMenuContent></ContextMenu>)}
             <div aria-hidden style={{ height: after }} />
           </>}
@@ -129,5 +146,8 @@ export function P4FileHistory({ path }: { path: string }) {
         </ResizablePanel>
       </ResizablePanelGroup>
     </ResizablePanel>
-  </ResizablePanelGroup>{revisionTarget ? <P4GetRevisionDialog target={revisionTarget} onClose={() => setRevisionTarget(null)} /> : null}</>;
+  </ResizablePanelGroup>
+  {pair && revisions && <P4CompareRevisions path={path} revisions={revisions} initial={pair} close={() => setPair(null)}
+    loading={loading} error={error} loadMore={next ? () => void load(next) : undefined} />}
+  {revisionTarget ? <P4GetRevisionDialog target={revisionTarget} onClose={() => setRevisionTarget(null)} /> : null}</>;
 }

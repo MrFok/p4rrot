@@ -1,3 +1,4 @@
+use crate::local_file::single_link;
 mod archive;
 mod command;
 mod event;
@@ -51,7 +52,6 @@ const LOG_NAMES: [&str; 10] = [
 const MAX_LOG_BYTES: usize = FILE_BYTES * LOG_NAMES.len();
 const MAX_DURATION_MS: u64 = 86_400_000;
 const MAX_TIMESTAMP_MS: u64 = 4_102_444_800_000;
-const ISSUES_URL: &str = "https://github.com/FlyAndNotDown/RebaseRaven/issues";
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static EVENTS: OnceLock<mpsc::SyncSender<Work>> = OnceLock::new();
 
@@ -300,10 +300,6 @@ pub fn open_directory(app: &AppHandle) -> AppResult<()> {
     summary(app)?;
     crate::platform::open_path(&log_directory(app)?)
         .map_err(|_| AppError::msg("Could not open the local diagnostics folder."))
-}
-
-pub fn open_issues() -> AppResult<()> {
-    crate::platform::open_url(ISSUES_URL)
 }
 
 fn log_directory(app: &AppHandle) -> AppResult<PathBuf> {
@@ -595,27 +591,6 @@ fn prepare_active_log(path: &Path) -> io::Result<(u64, bool)> {
     file.seek(SeekFrom::End(-1))?;
     file.read_exact(&mut last)?;
     Ok((length, last[0] != b'\n'))
-}
-
-#[cfg(unix)]
-fn single_link(file: &File) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(file.metadata()?.nlink() == 1)
-}
-
-#[cfg(windows)]
-fn single_link(file: &File) -> io::Result<bool> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-    };
-
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // The open handle and the writable structure both outlive the call.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info.nNumberOfLinks == 1 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0)
 }
 
 fn safe_options(options: &mut OpenOptions) {

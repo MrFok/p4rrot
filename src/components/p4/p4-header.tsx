@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { offlineFolders, watchOfflineEdits } from "@/lib/p4-workspace-scan";
+import { useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { SyncPopover } from "@/components/sync-popover";
 import { P4WorkspaceActions } from "@/components/p4/p4-workspace-actions";
@@ -7,7 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { errorMessage } from "@/lib/git";
 import { t, useTranslation } from "@/i18n";
-import { DownloadIcon, RefreshCwIcon } from "lucide-react";
+import { DownloadIcon, RefreshCwIcon, WifiOffIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useP4 } from "@/state/p4-context";
@@ -18,6 +19,7 @@ export function P4Header() {
   useTranslation();
   const p4 = useP4();
   const { connection, busy } = p4;
+  const needsReview = useSyncExternalStore(watchOfflineEdits, () => !!connection?.root && offlineFolders(connection.root).length > 0);
   const { prefs, updatePrefs } = useWorkspacePick(["prefs", "updatePrefs"]);
   const [openAction, setOpenAction] = useState<"sync" | null>(null);
   const [saving, setSaving] = useState(false);
@@ -35,7 +37,9 @@ export function P4Header() {
     catch (error) { toast.error(errorMessage(error)); }
     finally { setSaving(false); }
   }
+  if (p4.offline) return <span className="flex items-center gap-2 text-xs text-amber-400"><WifiOffIcon className="size-4" />{t("p4.offline")}</span>;
   return <div className="flex min-w-0 items-center gap-1.5">
+    {needsReview && <Button size="xs" variant="outline" className="text-amber-600 dark:text-amber-400" disabled={busy} onClick={workspaceActions.reconcile}>{t("p4.needsReview")}</Button>}
     {connection?.client ? <HoverTip label={t("p4.editWorkspace")}>
       <RepositoryRefButton disabled={busy} onClick={() => p4.setWorkspaceOpen(true)}>{connection.client}</RepositoryRefButton>
     </HoverTip> : null}
@@ -59,6 +63,7 @@ export function P4Header() {
           <ToolbarButton label={label} disabled={busy} onClick={workspaceActions[action]}>{icon}</ToolbarButton>
         </HoverTip>
       )} />
+      <HoverTip label={t("p4.workOffline")}><ToolbarButton label={t("p4.workOffline")} disabled={busy} onClick={p4.workOffline}><WifiOffIcon /></ToolbarButton></HoverTip>
     </RepositoryActions>
   </div>;
 }

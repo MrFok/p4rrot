@@ -1,26 +1,23 @@
-import { useWorkspaceNavigation } from "@/state/workspace-navigation";
+import { usePerforceNavigation } from "@/state/use-perforce-navigation";
 import { t, useTranslation } from "@/i18n";
 import { useState } from "react";
-import { ArrowRightIcon, ClockIcon, DownloadIcon, FolderOpenIcon, GitCommitHorizontalIcon, HistoryIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
+import { ArrowRightIcon, ClockIcon, DownloadIcon, FolderOpenIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
 import { AppMark } from "@/components/app-mark";
-import { CloneRepositoryDialog, InitializeRepositoryDialog } from "@/components/lazy-dialogs";
+import { CloneRepositoryDialog } from "@/components/workspace-dialogs";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { VcsIcon } from "@/components/vcs-icon";
-import { disambiguateRepoLabels, displayPath, formatRelativeTime } from "@/lib/format";
+import { displayPath, formatRelativeTime } from "@/lib/format";
 import { formatCombo, SHORTCUTS } from "@/lib/shortcuts";
 import { useWorkspacePick } from "@/state/workspace-context";
-import { asVcs } from "@/state/session";
 
 export function WelcomeScreen() {
   useTranslation();
-  const { openFolder, openPath } = useWorkspaceNavigation();
+  const { openFolder, openWorkspace } = usePerforceNavigation();
   const { recents, forgetRecent, setOpenPanel } = useWorkspacePick(["recents", "forgetRecent", "setOpenPanel"]);
   const [cloneOpen, setCloneOpen] = useState(false);
-  const [initializeOpen, setInitializeOpen] = useState(false);
-  const labels = disambiguateRepoLabels(recents);
 
   return (
     <ScrollArea className="h-full">
@@ -28,7 +25,7 @@ export function WelcomeScreen() {
         <div className="mb-10 flex items-center gap-3">
           <AppMark className="size-11" />
           <div>
-            <p className="text-sm font-medium">RebaseRaven</p>
+            <p className="text-sm font-medium">p4rrot</p>
             <p className="text-xs text-muted-foreground">{t("desktop.welcomeScreen.a_unified_version_control_client")}</p>
           </div>
         </div>
@@ -55,12 +52,7 @@ export function WelcomeScreen() {
                 <ArrowRightIcon className="size-4 text-muted-foreground" />
               </Button>
             </div>
-            <Button variant="ghost" size="sm" className="mt-2" onClick={() => setInitializeOpen(true)}><PlusIcon />{t("desktop.appMenu.create_git_repository")}</Button>
-            <div className="mt-7 space-y-4 border-t pt-6">
-              <WelcomeStep icon={SearchIcon} title={t("desktop.welcomeScreen.review_changes")} detail={t("desktop.welcomeScreen.inspect_files_and_stage_exactly_what_belongs_together")} />
-              <WelcomeStep icon={GitCommitHorizontalIcon} title={t("desktop.welcomeScreen.keep_work_organized")} detail={t("desktop.welcomeScreen.commit_shelve_or_set_changes_aside_for_later")} />
-              <WelcomeStep icon={HistoryIcon} title={t("desktop.welcomeScreen.follow_the_history")} detail={t("desktop.welcomeScreen.explore_branches_revisions_and_file_changes")} />
-            </div>
+
           </section>
           <section aria-labelledby="recent-title" className="min-w-0">
             <div className="mb-3 flex h-7 items-center gap-2">
@@ -72,12 +64,12 @@ export function WelcomeScreen() {
               <ScrollArea className="rounded-lg border" viewportClassName="max-h-[380px]" gutter={false} scrollbars="vertical">
                 <ul className="divide-y divide-border">
                   {recents.map((repo) => (
-                    <li key={`${asVcs(repo.vcs)}:${repo.path}`} className="flex items-center pr-3 hover:bg-muted/60 has-focus-visible:bg-muted/60">
+                    <li key={repo.path} className="flex items-center pr-3 hover:bg-muted/60 has-focus-visible:bg-muted/60">
                       <HoverTip label={displayPath(repo.path)}>
-                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pr-2 pl-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => void openPath(repo.path, repo.vcs ? asVcs(repo.vcs) : undefined)}>
-                          <VcsIcon vcs={asVcs(repo.vcs)} className="size-4 shrink-0 text-muted-foreground" />
+                        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pr-2 pl-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onClick={() => openWorkspace(repo.path)}>
+                          <VcsIcon vcs="perforce" className="size-4 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium">{asVcs(repo.vcs) === "perforce" ? repo.name : labels.get(repo.path) ?? repo.name}</span>
+                            <span className="block truncate text-sm font-medium">{repo.name}</span>
                             <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">{displayPath(repo.path)}</span>
                           </span>
                           <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{formatRelativeTime(repo.lastOpened)}</span>
@@ -107,17 +99,6 @@ export function WelcomeScreen() {
         </div>
       </main>
       <CloneRepositoryDialog open={cloneOpen} onOpenChange={setCloneOpen} />
-      <InitializeRepositoryDialog open={initializeOpen} onOpenChange={setInitializeOpen} />
     </ScrollArea>
-  );
-}
-
-function WelcomeStep({ icon: Icon, title, detail }: { icon: typeof SearchIcon; title: string; detail: string }) {
-
-  return (
-    <div className="flex items-start gap-3">
-      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div><p className="text-xs font-medium">{title}</p><p className="mt-1 text-xs leading-relaxed text-muted-foreground">{detail}</p></div>
-    </div>
   );
 }

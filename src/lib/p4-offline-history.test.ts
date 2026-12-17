@@ -1,0 +1,30 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it } from "vitest";
+import { forgetOfflineHistory, loadOfflineHistory, saveOfflineHistory } from "./p4-offline-history";
+
+afterEach(() => localStorage.clear());
+
+it("saves only bounded summaries and depot paths for the selected workspace", () => {
+  const row = {
+    id: "22", description: "a".repeat(1040), client: "private-client", user: "private-user",
+    files: Array.from({ length: 300 }, (_, index) => ({ depotPath: "//depot/" + index, localPath: "private-path" })),
+  };
+  saveOfflineHistory("/work", { pending: [row], submitted: Array(120).fill(row) });
+  expect(loadOfflineHistory("/other")).toBeNull();
+  const snapshot = loadOfflineHistory("/work")!;
+  expect(snapshot.pending[0].description).toHaveLength(1000);
+  expect(snapshot.submitted).toHaveLength(100);
+  expect(snapshot.submitted.flatMap(change => change.files)).toHaveLength(200);
+  expect(JSON.stringify(localStorage)).not.toContain("private-");
+  forgetOfflineHistory("/work");
+  expect(loadOfflineHistory("/work")).toBeNull();
+});
+
+it("ignores malformed saved rows", () => {
+  saveOfflineHistory("/work", { pending: [], submitted: [] });
+  const key = localStorage.key(0)!;
+  localStorage.setItem(key, JSON.stringify({ pending: [{ files: [null] }], submitted: [] }));
+  expect(loadOfflineHistory("/work")).toBeNull();
+  localStorage.setItem(key, "{");
+  expect(loadOfflineHistory("/work")).toBeNull();
+});

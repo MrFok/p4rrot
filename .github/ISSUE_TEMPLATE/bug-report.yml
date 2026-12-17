@@ -3,12 +3,12 @@ description: Report a reproducible problem.
 body:
   - type: markdown
     attributes:
-      value: Remove private paths, hosts, repository details, and credentials from all examples and attachments. Report security issues privately through SECURITY.md.
+      value: Remove private paths, hosts, repository details, and credentials from all examples and attachments. Report security issues privately to the maintainers.
   - type: input
     id: environment
     attributes:
       label: App version and operating system
-      placeholder: RebaseRaven version, OS version, architecture
+      placeholder: p4rrot version, OS version, architecture
     validations:
       required: true
   - type: textarea

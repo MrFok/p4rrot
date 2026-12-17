@@ -242,7 +242,6 @@ beforeEach(async () => {
   vi.spyOn(activityApi, "reserve").mockResolvedValue({close: vi.fn(async () => {})});
   vi.spyOn(workspaceApi, "getPrefs").mockResolvedValue({
     ...defaultPrefs,
-    analyticsEnabled: false,
   });
   vi.spyOn(workspaceApi, "listRecents").mockResolvedValue([]);
   vi.spyOn(workspaceApi, "loadSession").mockResolvedValue({

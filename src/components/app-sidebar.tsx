@@ -1,20 +1,13 @@
 import { t, useTranslation } from "@/i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArchiveRestoreIcon, ArchiveIcon, CircleDotIcon, FolderTreeIcon, HistoryIcon, SettingsIcon } from "lucide-react";
+import { ArchiveRestoreIcon, CircleDotIcon, FolderTreeIcon, HistoryIcon, SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { SettingsDialog } from "@/components/lazy-dialogs";
+import { SettingsDialog } from "@/components/workspace-dialogs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { normalizeP4SidebarOrder, normalizeSidebarOrder } from "@/lib/prefs";
+import { normalizeP4SidebarOrder } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
-import { useGitPick, type View } from "@/state/git-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 import { useP4, type P4View } from "@/state/p4-context";
-
-const itemMeta: Record<View, SidebarItemMeta> = {
-  changes: { get label() { return t("desktop.appSidebar.changes"); }, icon: CircleDotIcon },
-  history: { get label() { return t("desktop.appSidebar.history"); }, icon: HistoryIcon },
-  stash: { get label() { return t("desktop.appSidebar.stash"); }, icon: ArchiveIcon },
-  files: { get label() { return t("desktop.appSidebar.files"); }, icon: FolderTreeIcon },
-};
 
 const perforceMeta: Record<P4View, SidebarItemMeta> = {
   pending: { get label() { return t("desktop.appSidebar.pending"); }, icon: CircleDotIcon },
@@ -25,9 +18,7 @@ const perforceMeta: Record<P4View, SidebarItemMeta> = {
 
 export function AppSidebar() {
   useTranslation();
-  const { view, setView, activeTab, prefs, updatePrefs, openPanel, setOpenPanel } = useGitPick([
-    "view",
-    "setView",
+  const { activeTab, prefs, updatePrefs, openPanel, setOpenPanel } = useWorkspacePick([
     "activeTab",
     "prefs",
     "updatePrefs",
@@ -39,7 +30,6 @@ export function AppSidebar() {
   const p4 = useP4();
   const perforce = activeTab.kind === "repo" && activeTab.vcs === "perforce";
   const repoOpen = activeTab.kind === "repo";
-  const gitOrder = useMemo(() => normalizeSidebarOrder(prefs.sidebarOrder), [prefs.sidebarOrder]);
   const p4Order = useMemo(() => normalizeP4SidebarOrder(prefs.p4SidebarOrder), [prefs.p4SidebarOrder]);
 
   return (
@@ -50,17 +40,10 @@ export function AppSidebar() {
         savedOrder={p4Order}
         selected={p4.view}
         enabled={repoOpen}
+        disabledView={p4.offline ? "shelves" : undefined}
         onSelect={p4.setView}
         onReorder={next => { void updatePrefs({ ...prefs, p4SidebarOrder: next }); }}
-      /> : <SidebarViews
-        key="git"
-        meta={itemMeta}
-        savedOrder={gitOrder}
-        selected={view}
-        enabled={repoOpen}
-        onSelect={setView}
-        onReorder={next => { void updatePrefs({ ...prefs, sidebarOrder: next }); }}
-      />}
+      /> : null}
       <div className="mt-auto">
         <Tooltip>
           <TooltipTrigger asChild>
@@ -77,18 +60,19 @@ export function AppSidebar() {
           <TooltipContent side="right">{t("common.settings")}</TooltipContent>
         </Tooltip>
       </div>
-      <SettingsDialog open={settingsOpen} initialSection={openPanel === "settings-about" ? "about" : "general"} onOpenChange={setSettingsOpen} />
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
     </nav>
   );
 }
 
 interface SidebarItemMeta { label: string; icon: typeof CircleDotIcon }
 
-function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, onSelect, onReorder}: {
+function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, disabledView, onSelect, onReorder}: {
   meta: Record<V, SidebarItemMeta>;
   savedOrder: V[];
   selected: V;
   enabled: boolean;
+  disabledView?: V;
   onSelect: (view: V) => void;
   onReorder: (order: V[]) => void;
 }) {
@@ -188,6 +172,7 @@ function SidebarViews<V extends string>({meta, savedOrder, selected, enabled, on
           type="button"
           variant="ghost"
           size="icon"
+          disabled={id === disabledView}
           data-sidebar-view={id}
           aria-label={item.label}
           aria-current={active ? "page" : undefined}

@@ -1,17 +1,21 @@
+import { forgetOfflineHistory } from "@/lib/p4-offline-history";
 import { workspaceApi } from "@/lib/workspace";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
-import { gitApi, GIT_MISSING, subscribeGitMissing } from "@/lib/git";
 import { defaultPrefs, normalizePrefs, sameLayout } from "@/lib/prefs";
 import { sameRepoPath } from "@/lib/format";
 import type { AppPrefs, AppSession, PanelLayout, PanelLayoutId, RecentRepo } from "@/types/git";
-import { asVcs, lookupPathList, tabFromPath, WELCOME_TAB_ID, type AppTab, type RepoTab } from "./session";
+import { lookupPathList, tabFromPath, WELCOME_TAB_ID, type AppTab, type RepoTab } from "./session";
 import { ActivityProvider, useActivityActions } from "./activity-context";
 import { createStore, shallowEqual, type Store } from "./store";
 import { OPEN_SETTINGS_EVENT, reportError } from "./repository-error";
 
 export type Panel = "lfs" | "sparse-checkout" | "reflog" | "add-submodule" | "palette" | "settings" | "settings-about" | "new-branch";
 const WELCOME_TAB: AppTab = { id: WELCOME_TAB_ID, kind: "welcome" };
+
+function isPerforce(repo: RecentRepo) {
+  return repo.vcs === "perforce";
+}
 
 function useWorkspaceState() {
   const { setActivityOwner } = useActivityActions();
@@ -23,7 +27,6 @@ function useWorkspaceState() {
   const [openPanel, setOpenPanel] = useState<Panel | null>(null);
   const [prefs, setPrefs] = useState<AppPrefs>(defaultPrefs);
   const [prefsReady, setPrefsReady] = useState(false);
-  const [gitMissing, setGitMissing] = useState(false);
   const restoredRef = useRef(false);
   const prefsRef = useRef(prefs);
   const prefsRevisionRef = useRef(0);
@@ -129,26 +132,13 @@ function useWorkspaceState() {
     p4PendingExpandedRef.current = session.p4PendingExpanded ?? {};
     setP4PendingExpandedState(p4PendingExpandedRef.current);
 
-    const entries =
-      session.openRepos && session.openRepos.length > 0
-        ? session.openRepos.map((item) => ({ path: item.path, vcs: asVcs(item.vcs) }))
-        : session.openPaths.map((path) => ({ path, vcs: "git" as const }));
-    const legacyActive =
-      session.active !== "welcome" &&
-      !session.active.startsWith("repo:") &&
-      !session.active.startsWith("p4:");
-
-    for (const entry of entries) {
+    for (const entry of session.openRepos ?? []) {
+      if (entry.vcs !== "perforce") continue;
       const recent = recentsList.find((item) => sameRepoPath(item.path, entry.path));
       const tab = tabFromPath(entry.path, recent?.name, entry.vcs);
       if (nextTabs.some((item) => item.id === tab.id)) continue;
       nextTabs.push(tab);
-      if (
-        session.active === tab.id ||
-        (legacyActive && entry.vcs === "git" && sameRepoPath(session.active, entry.path))
-      ) {
-        activeId = tab.id;
-      }
+      if (session.active === tab.id) activeId = tab.id;
     }
 
     // Welcome is the page behind the tabs, not a tab. Show it when it was focused, or when nothing is open.
@@ -163,11 +153,9 @@ function useWorkspaceState() {
   }, [commitActiveTabId, commitTabs]);
 
   useEffect(() => {
-    const unsubscribe = subscribeGitMissing(() => setGitMissing(true));
     const openSettings = () => setOpenPanel("settings");
     window.addEventListener(OPEN_SETTINGS_EVENT, openSettings);
     return () => {
-      unsubscribe();
       window.removeEventListener(OPEN_SETTINGS_EVENT, openSettings);
     };
   }, [setOpenPanel]);
@@ -181,25 +169,17 @@ function useWorkspaceState() {
       prefsRef.current = nextPrefs;
       setPrefs(nextPrefs);
       setPrefsReady(true);
-    }).catch(() => {
-      // Keep analytics stopped if saved preferences could not be read.
-    });
+    }).catch(reportError);
     void (async () => {
       try {
-        const [recentsList, session, , executables] = await Promise.all([
+        const [recentsList, session] = await Promise.all([
           workspaceApi.listRecents(),
           workspaceApi.loadSession(),
           preferences,
-          gitApi.gitExecutables().catch(() => null),
         ]);
         if (disposed) return;
-        setRecents(recentsList);
+        setRecents(recentsList.filter(isPerforce));
         restoreSession(session, recentsList);
-        if (executables) {
-          const missing = executables.active === null;
-          setGitMissing(missing);
-          if (missing) reportError(GIT_MISSING);
-        }
       } catch (error) {
         if (!disposed) reportError(error);
       } finally {
@@ -214,7 +194,8 @@ function useWorkspaceState() {
 
   const forgetRecent = useCallback(async (path: string) => {
     try {
-      setRecents(await workspaceApi.forgetRecent(path));
+      setRecents((await workspaceApi.forgetRecent(path)).filter(isPerforce));
+      forgetOfflineHistory(path);
     } catch (error) {
       reportError(error);
     }
@@ -222,7 +203,7 @@ function useWorkspaceState() {
 
   const refreshRecents = useCallback(async () => {
     try {
-      setRecents(await workspaceApi.listRecents());
+      setRecents((await workspaceApi.listRecents()).filter(isPerforce));
     } catch (error) {
       reportError(error);
     }
@@ -244,12 +225,6 @@ function useWorkspaceState() {
     prefsRef.current = saved;
     setPrefs(saved);
     setPrefsReady(true);
-    try {
-      const executables = await gitApi.gitExecutables();
-      if (revision === lastAppliedPrefs.current) setGitMissing(executables.active === null);
-    } catch {
-      // The choice is already saved. The next launch checks again.
-    }
     return saved;
   }, []);
 
@@ -287,7 +262,7 @@ function useWorkspaceState() {
     tabs, tabsRef, commitTabs, activeTab, activeTabId, activeTabIdRef, commitActiveTabId,
     recents, refreshRecents, forgetRecent, setTabMeta, retargetRepoTab,
     savedHistory, saveHistory, p4PendingExpanded, setP4PendingExpanded,
-    setDiffOptions, openPanel, setOpenPanel, loading, prefs, prefsRef, prefsReady, updatePrefs, updatePanelLayout, gitMissing,
+    setDiffOptions, openPanel, setOpenPanel, loading, prefs, prefsRef, prefsReady, updatePrefs, updatePanelLayout,
   };
 }
 

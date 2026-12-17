@@ -45,6 +45,24 @@ describe("diff line selection", () => {
     ]);
   });
 
+  it("keeps missing-newline markers on the affected side without separating the changed pair", () => {
+    const removed = line("delete", 1, null);
+    const added = line("add", null, 1);
+    const note = line("meta", null, null);
+    expect(splitRows([removed, note, added])).toEqual([
+      { kind: "pair", left: 0, right: 2 },
+      { kind: "pair", left: 1, right: null },
+    ]);
+    expect(splitRows([removed, added, note])).toEqual([
+      { kind: "pair", left: 0, right: 1 },
+      { kind: "pair", left: null, right: 2 },
+    ]);
+    expect(splitRows([removed, note, added, note])).toEqual([
+      { kind: "pair", left: 0, right: 2 },
+      { kind: "pair", left: 1, right: 3 },
+    ]);
+  });
+
   it("names additions by their new number and removals by their old one", () => {
     expect(lineRefs(lines, new Set([6, 2, 3, 1]))).toEqual([
       { old: 2, new: null },

@@ -25,6 +25,37 @@ dist-ssr
 *.sln
 *.sw?
 
-# Local agent instructions
-/AGENTS.local.md
-/CLAUDE.md
+# Local Markdown and agent configuration
+*.[mM][dD]
+*.[mM][dD][xX]
+*.[mM][aA][rR][kK][dD][oO][wW][nN]
+*.mdown
+.agent/
+.agents/
+.codex/
+.claude/
+.cursor/
+.gemini/
+.opencode/
+.windsurf/
+.continue/
+.github/agents/
+.github/instructions/
+.github/prompts/
+.cursorrules
+.windsurfrules
+.aider*
+.mcp.json
+opencode.json
+
+# Local connections and credentials
+.env
+.env.*
+.p4config
+.p4tickets
+.p4trust
+*.pem
+*.key
+*.pfx
+*.p12
+*.dmp

@@ -1,3 +1,5 @@
+import { ChangeItems, FileItems } from "./p4-menu-items";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { GitBranchIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
@@ -63,6 +65,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
               </button>
               </HoverTip>
             ) : null}
+            <ContextMenu><ContextMenuTrigger asChild><span className="inline-flex">
             <HoverTip label={t("p4.copyChangelist")}>
             <button
               type="button"
@@ -72,6 +75,7 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
               <ChangeBadge id={meta.id} />
             </button>
             </HoverTip>
+            </span></ContextMenuTrigger><ContextMenuContent><ChangeItems id={meta.id} description={meta.description} submitted={meta.status === "submitted"} /></ContextMenuContent></ContextMenu>
           </div>
         ) : null}
       </>} />
@@ -84,8 +88,8 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
           <P4StreamName path={detail.stream.path} />
         </button> : null}
         {detail?.files.map((item) => (
+          <ContextMenu key={item.depotPath}><ContextMenuTrigger asChild>
           <button
-            key={item.depotPath}
             type="button"
             className={cn(
               "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted/70",
@@ -99,6 +103,10 @@ export function P4ChangeFiles({ detail, summary, file, loading = false, binaryPa
               <span className="shrink-0 text-muted-foreground">{t("p4.binary")}</span>
             ) : null}
           </button>
+          </ContextMenuTrigger><ContextMenuContent>
+            <FileItems path={item.depotPath} source={{ kind: "revision", path: item.depotPath, revision: item.rev }} />
+            <ChangeItems id={detail.id} description={detail.description} submitted={detail.status === "submitted"} />
+          </ContextMenuContent></ContextMenu>
         ))}
         </div>
       </div>

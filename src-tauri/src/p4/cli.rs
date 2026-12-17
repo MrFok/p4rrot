@@ -881,12 +881,15 @@ fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::p
         Stdio::null()
     });
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut trace = CommandTrace::new(diagnostic_code(args), &command);
+    let mut trace = (!args.iter().any(|arg| matches!(*arg, "login" | "login2")))
+        .then(|| CommandTrace::new(diagnostic_code(args), &command));
     // Sync estimates, revision lookups and auto-resolve run inside the same
     // scope as the transfer. They have no input and must stop with it.
     if input.is_none() && activity::current_cancel().is_some() {
         let result = collect_activity_output(&mut command, None);
-        trace.output(&result);
+        if let Some(trace) = &mut trace {
+            trace.output(&result);
+        }
         return result;
     }
     let result = (|| {
@@ -904,7 +907,9 @@ fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::p
             .wait_with_output()
             .map_err(|err| AppError::msg(err.to_string()))
     })();
-    trace.output(&result);
+    if let Some(trace) = &mut trace {
+        trace.output(&result);
+    }
     result
 }
 
@@ -1118,9 +1123,27 @@ fn p4_start_error(program: &std::ffi::OsStr, error: std::io::Error) -> AppError 
     }
 }
 
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoginStep {
+    Ready,
+    CodeRequired,
+}
+
+fn factor_status(env: &P4Env) -> AppResult<Option<String>> {
+    let output = run_p4(env, &["-ztag", "login2", "-s"], None)?;
+    reject_untrusted_server(&output_message(&output))?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("... status ")
+                .map(|s| s.trim().to_owned())
+        }))
+}
+
 pub fn login(env: &P4Env, password: &str) -> AppResult<()> {
-    if password.is_empty() {
-        return Err(AppError::msg("Password is required."));
+    if password.is_empty() || password.contains(['\n', '\r', '\0']) {
+        return Err(AppError::msg("Enter a single-line password."));
     }
     let mut bare = env.clone();
     bare.client.clear();
@@ -1128,16 +1151,64 @@ pub fn login(env: &P4Env, password: &str) -> AppResult<()> {
     if output.status.success() {
         return Ok(());
     }
-    let message = output_message(&output);
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("password") || needs_login(&message) {
-        return Err(AppError::msg("Perforce rejected that password."));
+    reject_untrusted_server(&output_message(&output))?;
+    Err(AppError::msg(
+        "Perforce sign-in failed. Check your password or server connection.",
+    ))
+}
+
+pub fn sign_in(env: &P4Env, password: &str, code: &str) -> AppResult<LoginStep> {
+    let mut bare = env.clone();
+    bare.client.clear();
+    if !password.is_empty() {
+        login(&bare, password)?;
+        if factor_status(&bare)?.as_deref() != Some("required") {
+            return Ok(LoginStep::Ready);
+        }
+        return Ok(LoginStep::CodeRequired);
     }
-    Err(AppError::msg(if message.is_empty() {
-        "p4 login failed".to_string()
-    } else {
-        message
-    }))
+    if code.is_empty() || code.len() > 32 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AppError::msg("Enter a numeric verification code."));
+    }
+    if factor_status(&bare)?.as_deref() != Some("required") {
+        return Err(AppError::msg("No verification challenge is active."));
+    }
+    let output = run_p4(&bare, &["login2"], Some(&format!("{code}\n")))?;
+    if !output.status.success() || factor_status(&bare)?.as_deref() != Some("validated") {
+        return Err(AppError::msg("Perforce could not verify the code."));
+    }
+    Ok(LoginStep::Ready)
+}
+
+#[test]
+fn login_answers_cannot_inject_additional_prompts() {
+    let env = P4Env {
+        cwd: PathBuf::new(),
+        port: String::new(),
+        user: String::new(),
+        client: String::new(),
+        charset: String::new(),
+    };
+    assert!(sign_in(&env, "sample\nmore", "").is_err());
+    assert!(sign_in(&env, "", "12\r34").is_err());
+    assert!(sign_in(&env, "", "").is_err());
+}
+
+#[test]
+#[ignore = "requires the disposable MFA server created by scripts/test-p4.mjs --mfa"]
+fn isolated_perforce_mfa() {
+    let env = P4Env {
+        cwd: std::env::var("P4RROT_TEST_ROOT").unwrap().into(),
+        port: std::env::var("P4PORT").unwrap(),
+        user: "sample".into(),
+        client: "test-client".into(),
+        charset: String::new(),
+    };
+    assert!(env.port.starts_with("127.0.0.1:"));
+    let secret = std::env::var("P4RROT_TEST_PASSWORD").unwrap();
+    assert_eq!(sign_in(&env, &secret, "").unwrap(), LoginStep::CodeRequired);
+    assert!(sign_in(&env, "", "111111").is_err());
+    assert_eq!(sign_in(&env, "", "012345").unwrap(), LoginStep::Ready);
 }
 
 fn output_message(output: &std::process::Output) -> String {
@@ -1171,6 +1242,7 @@ fn reject_untrusted_server(message: &str) -> AppResult<()> {
 fn needs_login(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("please login")
+        || lower.contains("p4 login2")
         || lower.contains("session has expired")
         || lower.contains("ticket expired")
         || (lower.contains("password")

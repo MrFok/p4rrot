@@ -1,3 +1,5 @@
+import { onShowTree, onWorkspaceAction } from "@/lib/p4-navigation";
+import { CopyItem, FileItems } from "./p4-menu-items";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ArrowRightLeftIcon, BrushCleaningIcon, DownloadIcon, FilePenIcon, FolderIcon, FolderOpenIcon, FolderSearchIcon, FolderTreeIcon, GitMergeIcon, HistoryIcon, ListChecksIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
@@ -34,15 +36,14 @@ import { useWorkspaceSearch } from "./use-workspace-search";
 import { Button } from "@/components/ui/button";
 import { useFileQuery } from "@/lib/use-file-query";
 import { useP4Pick } from "@/state/p4-context";
-import { setAnalyticsP4FilesMode } from "@/state/analytics-screen";
 import type { P4Connection, P4DirEntry, P4EntryStatus } from "@/types/p4";
 
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
 
-export function P4Files() {
+export function P4Files({ children }: { children?: ReactNode }) {
   const { t } = useTranslation();
   const p4 = useP4Pick([
-    "busy", "connection", "fileAction", "filesEpoch", "listDepot",
+    "setView", "busy", "connection", "fileAction", "filesEpoch", "listDepot",
     "listDir", "openClean", "openIntegration", "reconcile", "sync",
   ]);
   const [moving, setMoving] = useState<string | null>(null);
@@ -52,8 +53,6 @@ export function P4Files() {
   const depotRoot: FileTreeEntry = { path: "//", name: "//", dir: true };
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<"workspace" | "depot">("workspace");
-  useEffect(() => { setAnalyticsP4FilesMode(mode); }, [mode]);
-  useEffect(() => () => { setAnalyticsP4FilesMode("workspace"); }, []);
   const connection = p4.connection;
   const connectionKey = JSON.stringify(connection);
   const searchFiles = useCallback(
@@ -100,8 +99,25 @@ export function P4Files() {
   const revealId = useRef(0);
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
 
-  function choose(path: string) { setSelected(path); setSelectedIsFile(true); }
-  function chooseDirectory(path: string) { setSelected(path); setSelectedIsFile(false); }
+  useEffect(() => onWorkspaceAction("checkout", () => {
+    if (children || p4.busy || !selected || !selectedIsFile || selected.startsWith("//") !== (mode === "depot")) return;
+    void p4.fileAction("edit", [selected]);
+  }), [children, mode, p4, selected, selectedIsFile]);
+
+  const setView = p4.setView;
+  useEffect(() => onShowTree(({ mode, historyPath }) => {
+    setMode(mode);
+    setQuery("");
+    if (historyPath) {
+      setSelected(historyPath);
+      setSelectedIsFile(true);
+      setFileView("history");
+      setView("workspace");
+    }
+  }), [setView]);
+
+  function choose(path: string) { if (children) p4.setView("workspace"); setSelected(path); setSelectedIsFile(true); }
+  function chooseDirectory(path: string) { if (children) p4.setView("workspace"); setSelected(path); setSelectedIsFile(false); }
 
   async function revealLocation(entry: FileTreeEntry, target: "workspace" | "depot") {
     if (!connection) return;
@@ -150,6 +166,11 @@ export function P4Files() {
     const path = p4TreeTarget(entry.path, entry.dir);
     return (
       <ContextMenuContent className="min-w-60">
+        {entry.dir ? <>
+          <ContextMenuItem onSelect={() => chooseDirectory(entry.path)}><HistoryIcon />{t("git-files.history")}</ContextMenuItem>
+          <CopyItem value={entry.path} label={t("p4.copyFilePath")} />
+        </> : <FileItems path={entry.path} source={mode === "workspace" ? { kind: "opened", path: entry.path } : undefined} />}
+        <ContextMenuSeparator />
         <ContextMenuItem disabled={p4.busy} onClick={() => void p4.sync([path])}>
           <DownloadIcon />{t("p4.getLatest")}</ContextMenuItem>
         <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget({ path: entry.path, recursive: entry.dir })}>
@@ -211,7 +232,7 @@ export function P4Files() {
       }} /> : null}
       {operation ? <P4OperationDialog key={`${connectionKey}:${operation.kind}:${operation.path}`} operation={operation.kind} path={operation.path} depot={operation.depot} onClose={() => setOperation(null)} /> : null}
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-      <ResizablePanel id="p4-tree" defaultSize="28%" minSize="18%" maxSize="46%">
+      <ResizablePanel id="p4-tree" defaultSize="23%" minSize="185px" maxSize="38%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <FileTreeFilter
             title={mode === "depot" ? t("p4.depot") : t("p4.workspace")}
@@ -317,26 +338,28 @@ export function P4Files() {
         </div>
       </ResizablePanel>
       <ResizableHandle />
-      <ResizablePanel id="p4-file-main" defaultSize="72%" minSize="40%">
+      <ResizablePanel id="p4-file-main" defaultSize="77%" minSize="60%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
-          <div className="flex h-10 shrink-0 items-center gap-3 border-b px-3">
-            <HoverTip label={selected ? shownPath(mode, root, selected) : ""}>
-              <div className="min-w-0 flex-1 truncate font-mono text-xs">
-                {selected ? shownPath(mode, root, selected) : t("p4.selectAFileOrFolder")}
-              </div>
-            </HoverTip>
-            {selected && selectedIsFile ? <SegmentedControl label={t("p4.history.view")} value={fileView}
-              onChange={setFileView}
-              options={[{value:"file",label:t("git-files.file")},{value:"history",label:t("git-files.history")}]} /> : null}
-          </div>
-          {selected ? (
-            selectedIsFile ? fileView === "file"
-              ? <P4FileView key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
-              : <P4FileHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
-            : <P4DirectoryHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
-          ) : (
-            <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">{t("p4.openAFileOrFolderToSeeItsHistory")}</div>
-          )}
+          {children ?? <>
+            <div className="flex h-10 shrink-0 items-center gap-3 border-b px-3">
+              <HoverTip label={selected ? shownPath(mode, root, selected) : ""}>
+                <div className="min-w-0 flex-1 truncate font-mono text-xs">
+                  {selected ? shownPath(mode, root, selected) : t("p4.selectAFileOrFolder")}
+                </div>
+              </HoverTip>
+              {selected && selectedIsFile ? <SegmentedControl label={t("p4.history.view")} value={fileView}
+                onChange={setFileView}
+                options={[{value:"file",label:t("git-files.file")},{value:"history",label:t("git-files.history")}]} /> : null}
+            </div>
+            {selected ? (
+              selectedIsFile ? fileView === "file"
+                ? <P4FileView key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
+                : <P4FileHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
+              : <P4DirectoryHistory key={`${connectionKey}:${selected}:${p4.filesEpoch}`} path={selected} />
+            ) : (
+              <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">{t("p4.openAFileOrFolderToSeeItsHistory")}</div>
+            )}
+          </>}
         </div>
       </ResizablePanel>
       </ResizablePanelGroup>

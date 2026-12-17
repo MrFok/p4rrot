@@ -1,6 +1,8 @@
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { t, useTranslation } from "@/i18n";
-import { lazy, Suspense } from "react";
+import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import { WorkspaceSkeleton } from "@/components/skeletons";
+import { P4Offline } from "./p4-offline";
 import { Button } from "@/components/ui/button";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useP4Pick } from "@/state/p4-context";
@@ -12,9 +14,11 @@ const P4Submitted = lazy(() => import("@/components/p4/p4-submitted").then((modu
 
 export function P4Workspace() {
   useTranslation();
-  const { view, error, connection, reconnect } = useP4Pick(["view", "error", "connection", "reconnect"]);
+  const { view, error, connection, reconnect, offline, workOffline } = useP4Pick(["view", "error", "connection", "reconnect", "offline", "workOffline"]);
+  const [showHistory, setShowHistory] = useState(false);
   const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
 
+  if (offline) return <P4Offline />;
   if (!connection && !error) return <WorkspaceSkeleton />;
 
   if (!connection) {
@@ -25,6 +29,7 @@ export function P4Workspace() {
             {error || t("p4.thisWorkspaceIsNotConnected")}
           </p>
           <div className="mt-4 flex justify-center gap-2">
+            <Button type="button" variant="outline" onClick={workOffline}>{t("p4.workOffline")}</Button>
             <Button type="button" onClick={() => setOpenPanel("settings")}>{t("p4.settings")}</Button>
             <Button type="button" variant="outline" onClick={reconnect}>{t("p4.tryAgain")}</Button>
           </div>
@@ -36,8 +41,42 @@ export function P4Workspace() {
   return (
     <div key={JSON.stringify(connection)} className="flex h-full min-h-0 flex-col">
       <Suspense fallback={<WorkspaceSkeleton />}>
-        {view === "shelves" ? <P4Shelves /> : view === "submitted" ? <P4Submitted /> : view === "workspace" ? <P4Files /> : <P4Pending />}
+        <P4Files>
+          {view === "workspace" ? null : <P4ViewBoundary key={view}>
+            {view === "shelves" ? <P4Shelves /> : view === "submitted" ? <P4Submitted /> : (
+              <ResizablePanelGroup orientation="vertical">
+                <ResizablePanel id="pending-pane" minSize="200px">
+                  <P4Pending showHistory={showHistory} onToggleHistory={() => setShowHistory(!showHistory)} />
+                </ResizablePanel>
+                {showHistory && <>
+                  <ResizableHandle withHandle />
+                  <ResizablePanel id="history-pane" defaultSize="45%" minSize="200px">
+                    <Suspense fallback={<WorkspaceSkeleton />}><P4Submitted /></Suspense>
+                  </ResizablePanel>
+                </>}
+              </ResizablePanelGroup>
+            )}
+          </P4ViewBoundary>}
+        </P4Files>
       </Suspense>
     </div>
   );
+}
+
+class P4ViewBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-4 text-sm">
+        {t("p4.viewFailed")}
+        <Button variant="outline" onClick={() => this.setState({ failed: false })}>{t("p4.tryAgain")}</Button>
+      </div>
+    );
+  }
 }

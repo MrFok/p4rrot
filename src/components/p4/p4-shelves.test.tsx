@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { P4Submitted } from "./p4-submitted";
 import { P4Shelves } from "./p4-shelves";
 import { P4Pending } from "./p4-pending";
 import { PendingRestoreShelfDialog, RestoreShelfDialog } from "./p4-restore-shelf-dialog";
@@ -18,7 +19,6 @@ vi.mock("@/state/p4-context", () => {
 vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:() => <div>Diff</div>}));
 vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}));
-vi.mock("@/components/revision-meta", () => ({AuthorName:({name}:{name:string}) => <span>{name}</span>}));
 vi.mock("@/components/ui/resizable", () => ({ResizablePanelGroup:({children}:{children:ReactNode}) => <div>{children}</div>,ResizablePanel:({children}:{children:ReactNode}) => <div>{children}</div>,ResizableHandle:() => null}));
 vi.mock("@/components/p4/p4-filter-menu", () => ({withCurrent:(options:string[],current:string) => [...new Set([...options,current])],P4FilterMenu:({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}><option value="">All</option><option value="alice">alice</option><option value="main">main</option></select>}));
 vi.mock("@/components/p4/p4-change-select", () => ({P4ChangeSelect:({value,onChange,disabled}:{value:string;onChange:(value:string)=>void;disabled:boolean}) => <select aria-label="Pending changelist" value={value} disabled={disabled} onChange={event => onChange(event.target.value)}><option value="default">default</option><option value="121">121</option></select>}));
@@ -41,8 +41,25 @@ beforeEach(() => {
 });
 afterEach(async () => {await act(async () => root.unmount());container.remove();});
 
+it("renders submitted authors without a Git workspace", async () => {
+  const change = { ...shelf, status: "submitted" as const, shelved: false, files: [] };
+  await act(async () => root.render(<TooltipProvider><P4Submitted history={{
+    submitted: [change], selectedSubmitted: change.id, submittedDetail: change,
+    submittedUser: "", submittedClient: "", submittedHasMore: false, submittedLoading: false,
+    loadSubmitted: vi.fn(), selectSubmitted: vi.fn(), setSubmittedFilter: vi.fn(), searchSubmitted: vi.fn(),
+  }} /></TooltipProvider>));
+  const row = [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Improve settings"));
+  expect(row?.textContent).toContain(change.user);
+});
+
+it("renders team shelf authors without a Git workspace", async () => {
+  await render();
+  const row = [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Improve settings"));
+  expect(row?.textContent).toContain(shelf.user);
+});
+
 it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {
-  await act(async () => root.render(<TooltipProvider><P4Pending /></TooltipProvider>));
+  await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
   const file = button("app.ts");
   const target = container.querySelector<HTMLElement>('[data-drop="open"][data-change="default"]')!;
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });

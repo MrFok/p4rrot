@@ -1,16 +1,16 @@
 import { formatBytes, t, useTranslation } from "@/i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { CheckIcon, DownloadIcon, ExternalLinkIcon, FolderOpenIcon, InfoIcon, LoaderCircleIcon, RefreshCwIcon, Trash2Icon, TriangleAlertIcon, XIcon, type LucideIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, FolderOpenIcon, InfoIcon, LoaderCircleIcon, RefreshCwIcon, Trash2Icon, TriangleAlertIcon, XIcon, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { HoverTip } from "@/components/ui/tooltip";
 import { diagnosticsApi } from "@/lib/diagnostics";
 import type { DiagnosticSummary } from "@/types/diagnostics";
 
-type Action = "refresh" | "export" | "directory" | "issues" | "clear";
+type Action = "refresh" | "export" | "directory" | "clear";
 type Feedback = { outcome: "success" | "warning" | "error"; message: string };
-const actions: Action[] = ["refresh", "export", "directory", "issues", "clear"];
+const actions: Action[] = ["refresh", "export", "directory", "clear"];
 
 export function DiagnosticsSettings() {
   useTranslation();
@@ -94,18 +94,14 @@ export function DiagnosticsSettings() {
           if (mounted.current) setFeedback((previous) => ({ ...previous, [next]: {
             outcome: result.skippedEntries > 0 ? "warning" : "success",
             message: result.skippedEntries > 0
-              ? `${t("desktop.diagnosticsSettings.zip_exported_unrecognized_diagnostic_entries_were_excluded")} ${t("desktop.diagnosticsSettings.review_export_before_sharing")}`
-              : t("desktop.diagnosticsSettings.zip_exported_review_it_before_sharing_in_an"),
+              ? `${t("desktop.diagnosticsSettings.zip_exported_unrecognized_diagnostic_entries_were_excluded")} ${t("desktop.diagnosticsSettings.export_privacy_warning")}`
+              : t("desktop.diagnosticsSettings.zip_exported"),
           } }));
           break;
         }
         case "directory":
           await diagnosticsApi.openDirectory();
           if (mounted.current) setFeedback((previous) => ({ ...previous, [next]: { outcome: "success", message: t("desktop.diagnosticsSettings.diagnostics_folder_opened") } }));
-          break;
-        case "issues":
-          await diagnosticsApi.openIssues();
-          if (mounted.current) setFeedback((previous) => ({ ...previous, [next]: { outcome: "success", message: t("desktop.diagnosticsSettings.issues_opened") } }));
           break;
       }
     } catch {
@@ -115,8 +111,7 @@ export function DiagnosticsSettings() {
           ? t("desktop.diagnosticsSettings.could_not_export_diagnostics_choose_a_writable_zip")
           : next === "clear" ? t("desktop.diagnosticsSettings.could_not_clear_all_logs")
           : next === "refresh" ? t("desktop.diagnosticsSettings.could_not_read_local_diagnostics_try_again")
-          : next === "directory" ? t("desktop.diagnosticsSettings.could_not_open_the_diagnostics_folder_try_again")
-          : t("desktop.diagnosticsSettings.could_not_open_issues_try_again"),
+          : t("desktop.diagnosticsSettings.could_not_open_the_diagnostics_folder_try_again"),
       } }));
     } finally {
       busy.current = false;
@@ -180,7 +175,7 @@ export function DiagnosticsSettings() {
         </DialogContent>
       </Dialog>
       <div className="flex flex-wrap gap-2">
-        <HoverTip label={actionTip("export", t("desktop.diagnosticsSettings.review_export_before_sharing"))}>
+        <HoverTip label={actionTip("export", t("desktop.diagnosticsSettings.export_privacy_warning"))}>
           <Button size="sm" disabled={action !== null || refreshing} aria-busy={action === "export"} aria-describedby={`${titleId}-export-feedback`} onClick={() => setExportOpen(true)}>
             {actionIcon("export", DownloadIcon)}{t("desktop.diagnosticsSettings.export_zip")}
           </Button>
@@ -188,11 +183,6 @@ export function DiagnosticsSettings() {
         <HoverTip label={actionTip("directory", t("desktop.sshKeysSettings.open_folder"))}>
           <Button variant="outline" size="sm" disabled={action !== null} aria-busy={action === "directory"} aria-describedby={`${titleId}-directory-feedback`} onClick={() => void run("directory")}>
             {actionIcon("directory", FolderOpenIcon)}{t("desktop.sshKeysSettings.open_folder")}
-          </Button>
-        </HoverTip>
-        <HoverTip label={actionTip("issues", t("desktop.diagnosticsSettings.open_issues"))}>
-          <Button variant="outline" size="sm" disabled={action !== null} aria-busy={action === "issues"} aria-describedby={`${titleId}-issues-feedback`} onClick={() => void run("issues")}>
-            {actionIcon("issues", ExternalLinkIcon)}{t("desktop.diagnosticsSettings.open_issues")}
           </Button>
         </HoverTip>
         <Dialog open={clearOpen} onOpenChange={(open) => {

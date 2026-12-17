@@ -1,7 +1,6 @@
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { IDENTIFIER_PREFIX, SiteRoot } from "./app-root";
 import { localeFromPath, localeHref } from "./i18n";
-import { initializeWebsiteAnalytics } from "./website-analytics";
 import "./styles.css";
 
 const root = document.getElementById("root")!;
@@ -15,7 +14,6 @@ if (pathLocale === "en") {
   window.location.replace(target.href);
 } else {
   document.documentElement.lang = locale;
-  initializeWebsiteAnalytics(window, import.meta.env.VITE_GA_WEBSITE_MEASUREMENT_ID);
   if (root.dataset.prerendered === "true") {
     hydrateRoot(root, <SiteRoot locale={locale} rootPage={rootPage} />, { identifierPrefix: IDENTIFIER_PREFIX });
   } else {

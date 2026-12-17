@@ -6,7 +6,7 @@ export async function verifySite({ baseUrl, directory, request = fetch }) {
   const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
   for (const [route, filename] of [
     ["", "index.html"], ["zh-CN/", "zh-CN/index.html"],
-    ["analytics/", "analytics/index.html"], ["updates/latest.json", "updates/latest.json"],
+    ["updates/latest.json", "updates/latest.json"],
     ["sitemap.xml", "sitemap.xml"],
   ]) {
     const response = await request(new URL(route, baseUrl), { signal: AbortSignal.timeout(20000), cache: "no-store" });

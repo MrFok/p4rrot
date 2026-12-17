@@ -1,3 +1,4 @@
+import { ChangeItems } from "./p4-menu-items";
 import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
@@ -327,6 +328,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
                         </button>
                       </ContextMenuTrigger>
                       <ContextMenuContent className="min-w-44">
+                        <ChangeItems id={change.id} description={change.description} />
                         <ContextMenuItem disabled={p4.busy} onSelect={() => {
                           void p4.getRevision({
                             paths: [],

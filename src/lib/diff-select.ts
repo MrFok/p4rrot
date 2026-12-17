@@ -54,12 +54,23 @@ export function splitRows(lines: DiffLine[]): SplitRow[] {
       index += 1;
       continue;
     }
-    const deletes: number[] = [];
-    while (index < lines.length && lines[index].kind === "delete") deletes.push(index++);
-    const adds: number[] = [];
-    while (index < lines.length && lines[index].kind === "add") adds.push(index++);
+    const collect = (kind: "delete" | "add") => {
+      const indices: number[] = [];
+      while (lines[index]?.kind === kind) {
+        indices.push(index++);
+        if (lines[index]?.kind === "meta") index += 1;
+      }
+      return indices;
+    };
+    const deletes = collect("delete");
+    const adds = collect("add");
     for (let pair = 0; pair < Math.max(deletes.length, adds.length); pair += 1) {
-      rows.push({ kind: "pair", left: deletes[pair] ?? null, right: adds[pair] ?? null });
+      const left = deletes[pair] ?? null;
+      const right = adds[pair] ?? null;
+      rows.push({ kind: "pair", left, right });
+      const leftNote = left !== null && lines[left + 1]?.kind === "meta" ? left + 1 : null;
+      const rightNote = right !== null && lines[right + 1]?.kind === "meta" ? right + 1 : null;
+      if (leftNote !== null || rightNote !== null) rows.push({ kind: "pair", left: leftNote, right: rightNote });
     }
   }
   return rows;

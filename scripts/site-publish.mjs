@@ -96,7 +96,7 @@ export async function publishSite({ github, context, directory, tag }) {
   };
   await assertLatest();
   const files = await siteFiles(directory);
-  for (const required of ["index.html", "zh-CN/index.html", "analytics/index.html", "updates/latest.json", "vercel.json", "sitemap.xml"]) {
+  for (const required of ["index.html", "zh-CN/index.html", "updates/latest.json", "vercel.json", "sitemap.xml"]) {
     if (!files.includes(required)) throw new Error(`Missing website asset: ${required}.`);
   }
   const sitemap = await readFile(path.join(directory, "sitemap.xml"), "utf8");

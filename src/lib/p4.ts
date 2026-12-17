@@ -226,8 +226,10 @@ export const p4Api = {
     call<string>("p4_apply_reconcile", { connection, files, changeId, fingerprint, scopes }),
   fileAction: (connection: P4Connection, action: "edit" | "add" | "delete" | "lock" | "unlock", paths: string[], changeId?: string) =>
     call<void>("p4_file_action", { connection, action, paths, changeId: changeId ?? null }),
-  login: (connection: P4Connection, password: string) =>
-    call<void>("p4_login", { connection, password }),
+  login: (connection: P4Connection, password: string, code = "") =>
+    call<"ready" | "codeRequired">("p4_login", { connection, password, code }),
+  offlineList: (root: string, relative: string) => call<P4DirEntry[]>("p4_offline_list", { root, relative }),
+  offlineEdit: (root: string, relative: string) => call<void>("p4_offline_edit", { root, relative }),
   checkConnection: (auth: P4Auth) => call<P4CheckedConnection>("p4_check_connection", { auth }),
   listStreams: (auth: P4Auth) => call<P4StreamOption[]>("p4_list_streams", { auth }),
   listDepotDirs: (auth: P4Auth, path: string) =>

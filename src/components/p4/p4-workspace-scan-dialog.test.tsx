@@ -2,6 +2,7 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { rememberOfflineFolder, offlineFolders } from "@/lib/p4-workspace-scan";
 import { setLanguagePreference } from "@/i18n";
 import { P4WorkspaceScanDialog } from "./p4-workspace-scan-dialog";
 
@@ -141,4 +142,23 @@ it("allows retries, handles an empty scan and blocks apply when another operatio
   busy = true;
   await render("clean", "/work/art");
   expect(button("Clean 2 files").disabled).toBe(true);
+});
+
+it("remembers offline folders only for reconciliation and waits for explicit review", async () => {
+  rememberOfflineFolder("/work", "art/details");
+  rememberOfflineFolder("/work", "art");
+  try {
+    await render("clean");
+    expect(button("Scan").disabled).toBe(true);
+    await render("reconcile");
+    expect(button("Scan").disabled).toBe(false);
+    expect(api.previewReconcile).not.toHaveBeenCalled();
+    api.previewReconcile.mockResolvedValueOnce({ files: [], fingerprint: "empty" });
+    await click("Scan");
+    expect(api.previewReconcile.mock.calls[0][0]).toEqual(["/work/art"]);
+    expect(api.applyReconcile).not.toHaveBeenCalled();
+    expect(offlineFolders("/work")).toEqual([]);
+  } finally {
+    localStorage.clear();
+  }
 });

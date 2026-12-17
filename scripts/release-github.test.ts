@@ -301,7 +301,7 @@ describe("release publication guards", () => {
     vi.mocked(readFile).mockImplementation((async (file, options) => {
       if (file instanceof URL && file.href === configUrl) {
         const config = JSON.parse(await original.readFile(file, "utf8"));
-        config.plugins.updater.pubkey = publicKey;
+        config.plugins = { updater: { pubkey: publicKey } };
         return JSON.stringify(config);
       }
       return original.readFile(file, options);

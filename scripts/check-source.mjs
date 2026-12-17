@@ -3,8 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const extensions = new Set([".rs", ".lua", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".css", ".html", ".json", ".toml", ".yml", ".yaml", ".xml", ".svg", ".md", ".lock"]);
-const directories = ["src", "src-tauri/src", "src-tauri/capabilities", "scripts", ".github", "docs", "site", "assets"];
+const extensions = new Set([".rs", ".lua", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".css", ".html", ".json", ".toml", ".yml", ".yaml", ".xml", ".svg", ".lock"]);
+const directories = ["src", "src-tauri/src", "src-tauri/capabilities", "scripts", ".github", "site", "assets"];
 const ignoredDirectories = new Set(["dist", "dist-ssr", "node_modules"]);
 const files = [];
 const violations = [];
@@ -30,10 +30,8 @@ await collect(path.join(root, "src-tauri"), false);
 for (const directory of directories) await collect(path.join(root, directory), true);
 
 for (const filename of files.sort()) {
-  // Developer-specific instructions are local configuration, not shared source.
-  if (path.basename(filename) === "AGENTS.local.md") continue;
   const relative = path.relative(root, filename).replaceAll("\\", "/");
-  const localizedContent = /^(?:src\/i18n\/locales\/(?:[a-z0-9-]+\.)?(?:en|zh-CN)\.json|site\/src\/locales\/(?:en|zh-CN)\.json|README\.zh-CN\.md)$/.test(relative);
+  const localizedContent = /^(?:src\/i18n\/locales\/(?:[a-z0-9-]+\.)?(?:en|zh-CN)\.json|site\/src\/locales\/(?:en|zh-CN)\.json)$/.test(relative);
   if (han.test(relative)) violations.push(`${relative}: source file names must use English`);
   let text;
   try {
@@ -43,8 +41,7 @@ for (const filename of files.sort()) {
     continue;
   }
   for (const [index, line] of text.split("\n").entries()) {
-    const localizedLink = relative === "README.md" && /^\s*<a href="README\.zh-CN\.md">[^<]+<\/a>\s*$/.test(line);
-    if (!localizedContent && !localizedLink && han.test(line)) violations.push(`${relative}:${index + 1}: source text must use English outside translation resources and localized documentation`);
+    if (!localizedContent && han.test(line)) violations.push(`${relative}:${index + 1}: source text must use English outside translation resources`);
   }
 }
 

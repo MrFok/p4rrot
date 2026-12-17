@@ -19,7 +19,6 @@ export const DEFAULT_PANEL_LAYOUTS: PanelLayouts = {
 
 export const defaultPrefs: AppPrefs = {
   language: "system",
-  analyticsEnabled: true,
   httpProxy: { mode: "system", url: "" },
   gitAvatarProvider: "auto",
   p4AvatarProvider: "builtin",
@@ -195,7 +194,6 @@ function normalizeCharset(value: unknown): string {
 export function normalizePrefs(prefs: Partial<AppPrefs> | null | undefined): AppPrefs {
   return {
     language: normalizeLanguage(prefs?.language),
-    analyticsEnabled: prefs?.analyticsEnabled !== false,
     httpProxy: normalizeHttpProxy(prefs?.httpProxy),
     gitAvatarProvider: prefs?.gitAvatarProvider === "builtin" || prefs?.gitAvatarProvider === "github" || prefs?.gitAvatarProvider === "gitlab" ? prefs.gitAvatarProvider : "auto",
     p4AvatarProvider: "builtin",

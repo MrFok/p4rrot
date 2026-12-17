@@ -15,7 +15,6 @@ import { PlatformMark } from "./platform-mark";
 import { useArtMotion } from "./use-art-motion";
 import { useSiteMotion } from "./motion";
 import { LATEST_RELEASE_URL, REPOSITORY_URL } from "./release-downloads";
-import { trackDemoStart, trackDownloadDialog, trackReleasePageOpen } from "./website-analytics";
 
 const REPOSITORY = REPOSITORY_URL;
 
@@ -24,23 +23,14 @@ export function Site({ rootPage = false }: { rootPage?: boolean }) {
   const otherLocales = SITE_LOCALES.filter(locale => locale !== i18n.language);
   const [downloadOpen, setDownloadOpen] = useState(false);
   const downloadTrigger = useRef<HTMLAnchorElement | null>(null);
-  const demoStarted = useRef(false);
   const atmosphere = useId();
   const { ref: atmosphereRef, playing: atmospherePlaying } = useArtMotion();
   const mark = `${rootPage ? "./" : "../"}assets/raven.svg`;
-
-  function startDemo() {
-    if (demoStarted.current) return;
-    demoStarted.current = true;
-    trackDemoStart();
-  }
 
   function openDownload(event: MouseEvent<HTMLAnchorElement>) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     downloadTrigger.current = event.currentTarget;
-    const source = event.currentTarget.dataset.downloadSource;
-    if (source === "header" || source === "hero") trackDownloadDialog(source);
     setDownloadOpen(true);
   }
 
@@ -53,7 +43,7 @@ export function Site({ rootPage = false }: { rootPage?: boolean }) {
           <HoverTip label={t("nav.source")}><Button variant="ghost" size="icon-sm" asChild className="site-source"><a href={REPOSITORY} aria-label={t("nav.source")}><GitHubMark /></a></Button></HoverTip>
           <LanguageMenu rootPage={rootPage} />
           <ThemeMenu />
-          <Button asChild size="sm" className="site-download site-header-download"><a href={LATEST_RELEASE_URL} aria-label={t("nav.download")} data-download-source="header" onClick={openDownload}><span className="site-nav-download-label">{t("nav.download")}</span><ArrowDownToLineIcon /></a></Button>
+          <Button asChild size="sm" className="site-download site-header-download"><a href={LATEST_RELEASE_URL} aria-label={t("nav.download")} onClick={openDownload}><span className="site-nav-download-label">{t("nav.download")}</span><ArrowDownToLineIcon /></a></Button>
         </nav>
       </div>
     </header>
@@ -69,12 +59,12 @@ export function Site({ rootPage = false }: { rootPage?: boolean }) {
             </div>
             <div className="site-download-group">
               <div className="site-actions">
-                <Button asChild size="lg"><a href={LATEST_RELEASE_URL} data-download-source="hero" onClick={openDownload}><ArrowDownToLineIcon />{t("nav.download")}</a></Button>
+                <Button asChild size="lg"><a href={LATEST_RELEASE_URL} onClick={openDownload}><ArrowDownToLineIcon />{t("nav.download")}</a></Button>
                 <Button asChild variant="outline" size="lg"><a href={REPOSITORY}><GitHubMark />GitHub<ArrowUpRightIcon aria-hidden="true" /></a></Button>
               </div>
             </div>
           </div>
-          <div id="features" className="site-canvas" role="region" data-nosnippet="" aria-label={t("preview.title")} onPointerDownCapture={startDemo} onKeyDownCapture={startDemo}>
+          <div id="features" className="site-canvas" role="region" data-nosnippet="" aria-label={t("preview.title")}>
             <noscript className="site-preview-caption">{t("preview.noscript")}</noscript>
             <WorkspacePreview />
           </div>
@@ -94,10 +84,7 @@ export function Site({ rootPage = false }: { rootPage?: boolean }) {
         </footer>
       </div>
     </main>
-    <DownloadDialog open={downloadOpen} onOpenChange={setDownloadOpen} returnFocusTo={downloadTrigger} onReleaseOpen={() => {
-      const source = downloadTrigger.current?.dataset.downloadSource;
-      if (source === "header" || source === "hero") trackReleasePageOpen(source);
-    }} />
+    <DownloadDialog open={downloadOpen} onOpenChange={setDownloadOpen} returnFocusTo={downloadTrigger} />
   </div>;
 }
 
@@ -159,11 +146,10 @@ function ThemeMenu() {
   return <DropdownMenu><HoverTip label={t("theme.label")}><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t("theme.label")}><SunIcon className="hidden dark:block" /><MoonIcon className="dark:hidden" /></Button></DropdownMenuTrigger></HoverTip><DropdownMenuContent align="end" className="w-36"><DropdownMenuRadioGroup value={theme} onValueChange={(value) => { if (value === "light" || value === "dark" || value === "system") setTheme(value); }}>{([{ value: "light", icon: SunIcon }, { value: "dark", icon: MoonIcon }, { value: "system", icon: MonitorIcon }] as const).map(({ value, icon: Icon }) => <DropdownMenuRadioItem key={value} value={value}><Icon /><span>{t(`theme.${value}`)}</span></DropdownMenuRadioItem>)}</DropdownMenuRadioGroup><DropdownMenuSeparator /><DropdownMenuCheckboxItem checked={status === "auto"} disabled={status === "reduced"} onCheckedChange={checked => setPaused(checked !== true)}>{t("motion.enabled")}</DropdownMenuCheckboxItem></DropdownMenuContent></DropdownMenu>;
 }
 
-function DownloadDialog({ open, onOpenChange, returnFocusTo, onReleaseOpen }: {
+function DownloadDialog({ open, onOpenChange, returnFocusTo }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   returnFocusTo: RefObject<HTMLAnchorElement | null>;
-  onReleaseOpen: () => void;
 }) {
   const { t } = useTranslation();
   return <Dialog open={open} onOpenChange={onOpenChange}>
@@ -177,7 +163,7 @@ function DownloadDialog({ open, onOpenChange, returnFocusTo, onReleaseOpen }: {
         <li><span role="img" aria-label="Windows x64" title="Windows x64"><PlatformMark platform="windows" width="32" height="32" /></span></li>
       </ul>
       <Button variant="outline" asChild className="site-release-link">
-        <a href={LATEST_RELEASE_URL} onClick={onReleaseOpen}><GitHubMark className="size-5" /><span>GitHub Releases</span><ArrowUpRightIcon /></a>
+        <a href={LATEST_RELEASE_URL}><GitHubMark className="size-5" /><span>GitHub Releases</span><ArrowUpRightIcon /></a>
       </Button>
     </DialogContent>
   </Dialog>;

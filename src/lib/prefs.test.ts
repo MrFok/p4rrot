@@ -15,13 +15,11 @@ import { pathsIgnoreCase } from "./format";
 
 const changes = DEFAULT_PANEL_LAYOUTS.changes;
 
-describe("analytics preferences", () => {
-  it("defaults older preferences on and preserves saved opt-outs", () => {
-    expect(defaultPrefs.analyticsEnabled).toBe(true);
-    expect(normalizePrefs({ autoFetchMinutes: 15 }).analyticsEnabled).toBe(true);
-    expect(normalizePrefs({ analyticsEnabled: false }).analyticsEnabled).toBe(false);
-    expect(normalizePrefs({ analyticsEnabled: true }).analyticsEnabled).toBe(true);
-  });
+it("drops the legacy analytics setting without losing other preferences", () => {
+  const legacy = { analyticsEnabled: true, autoFetchMinutes: 15 };
+  const prefs = normalizePrefs(legacy);
+  expect(prefs).not.toHaveProperty("analyticsEnabled");
+  expect(prefs.autoFetchMinutes).toBe(15);
 });
 
 describe("normalizeSidebarOrder", () => {

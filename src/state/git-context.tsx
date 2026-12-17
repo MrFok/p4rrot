@@ -135,8 +135,6 @@ interface GitContextValue {
   openPanel: Panel | null;
   prefs: AppPrefs;
   prefsReady: boolean;
-  /** No usable Git executable is selected. */
-  gitMissing: boolean;
   loading: boolean;
   setOpenPanel: (panel: Panel | null) => void;
   setView: (view: View) => void;
@@ -268,7 +266,7 @@ export { useActivities } from "./activity-context";
 export function GitProvider({children}: {children: ReactNode}) {
   const {
     activeTab, activeTabId, activeTabIdRef, tabs, tabsRef, commitTabs, commitActiveTabId,
-    prefs, prefsRef, prefsReady, updatePrefs, updatePanelLayout, setDiffOptions, openPanel, setOpenPanel, gitMissing,
+    prefs, prefsRef, prefsReady, updatePrefs, updatePanelLayout, setDiffOptions, openPanel, setOpenPanel,
     loading, recents, refreshRecents, forgetRecent, setTabMeta, retargetRepoTab: retargetTab,
     savedHistory, saveHistory,
   } = useWorkspaceSelect(state => state);
@@ -2434,11 +2432,10 @@ export function GitProvider({children}: {children: ReactNode}) {
       openPanel,
       prefs,
       prefsReady,
-      gitMissing,
       loading,
       publishPrompt,
     }),
-    [activeTab, activeTabId, gitMissing, loading, openPanel, prefs, prefsReady, publishPrompt, recents, session, tabs],
+    [activeTab, activeTabId, loading, openPanel, prefs, prefsReady, publishPrompt, recents, session, tabs],
   );
 
   // Every action reads refs rather than render state, so this object keeps its

@@ -32,8 +32,6 @@ pub struct PanelLayouts {
 pub struct AppPrefs {
     #[serde(default)]
     pub language: LanguagePreference,
-    #[serde(default = "default_analytics_enabled")]
-    pub analytics_enabled: bool,
     #[serde(default)]
     pub http_proxy: crate::network::HttpProxy,
     #[serde(default)]
@@ -169,7 +167,6 @@ impl Default for AppPrefs {
     fn default() -> Self {
         Self {
             language: LanguagePreference::default(),
-            analytics_enabled: default_analytics_enabled(),
             http_proxy: crate::network::HttpProxy::default(),
             git_avatar_provider: GitAvatarProvider::default(),
             p4_avatar_provider: P4AvatarProvider::default(),
@@ -199,10 +196,6 @@ impl Default for AppPrefs {
     }
 }
 
-fn default_analytics_enabled() -> bool {
-    true
-}
-
 fn prefs_path(app: &AppHandle) -> AppResult<PathBuf> {
     let dir = app.path().app_data_dir().map_err(|err| {
         crate::error::AppError::msg(format!("Could not resolve app data directory: {err}"))
@@ -224,11 +217,7 @@ fn load_prefs_file(path: &Path) -> AppResult<AppPrefs> {
         }
         Err(error) => return Err(error.into()),
     };
-    Ok(serde_json::from_str(&data).unwrap_or_else(|_| AppPrefs {
-        // Corrupt saved data cannot establish that an earlier opt-out is absent.
-        analytics_enabled: false,
-        ..AppPrefs::default()
-    }))
+    Ok(serde_json::from_str(&data).unwrap_or_default())
 }
 
 pub fn save_prefs(app: &AppHandle, mut prefs: AppPrefs) -> AppResult<AppPrefs> {
@@ -279,47 +268,30 @@ mod tests {
     }
 
     #[test]
-    fn analytics_defaults_on_and_preserves_an_explicit_opt_out() {
-        let older: AppPrefs = serde_json::from_str(r#"{"autoFetchMinutes":15}"#).unwrap();
-        assert!(older.analytics_enabled);
-        assert_eq!(older.auto_fetch_minutes, 15);
-        let disabled: AppPrefs = serde_json::from_str(r#"{"analyticsEnabled":false}"#).unwrap();
-        assert!(!disabled.analytics_enabled);
-        assert_eq!(
-            serde_json::to_value(disabled).unwrap()["analyticsEnabled"],
-            false
-        );
+    fn legacy_analytics_setting_is_discarded() {
+        let prefs: AppPrefs =
+            serde_json::from_str(r#"{"analyticsEnabled":true,"autoFetchMinutes":15}"#).unwrap();
+        assert_eq!(prefs.auto_fetch_minutes, 15);
+        assert!(serde_json::to_value(prefs)
+            .unwrap()
+            .get("analyticsEnabled")
+            .is_none());
     }
 
     #[test]
     fn saved_preferences_distinguish_first_launch_from_corrupt_data() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("prefs.json");
-        assert!(load_prefs_file(&path).unwrap().analytics_enabled);
+        assert_eq!(
+            load_prefs_file(&path).unwrap().auto_fetch_minutes,
+            default_auto_fetch_minutes()
+        );
+        fs::write(&path, r#"{"autoFetchMinutes":15}"#).unwrap();
+        assert_eq!(load_prefs_file(&path).unwrap().auto_fetch_minutes, 15);
 
-        for data in [
-            r#"{"autoFetchMinutes":15}"#,
-            r#"{"analyticsEnabled":true,"autoFetchMinutes":15}"#,
-        ] {
-            fs::write(&path, data).unwrap();
-            let prefs = load_prefs_file(&path).unwrap();
-            assert!(prefs.analytics_enabled);
-            assert_eq!(prefs.auto_fetch_minutes, 15);
-        }
-        fs::write(&path, r#"{"analyticsEnabled":false,"autoFetchMinutes":15}"#).unwrap();
-        let disabled = load_prefs_file(&path).unwrap();
-        assert!(!disabled.analytics_enabled);
-        assert_eq!(disabled.auto_fetch_minutes, 15);
-
-        for data in [
-            "",
-            "{",
-            "null",
-            r#"{"analyticsEnabled":false,"autoFetchMinutes":"invalid"}"#,
-        ] {
+        for data in ["", "{", "null", r#"{"autoFetchMinutes":"invalid"}"#] {
             fs::write(&path, data).unwrap();
             let recovered = load_prefs_file(&path).unwrap();
-            assert!(!recovered.analytics_enabled);
             assert_eq!(recovered.auto_fetch_minutes, default_auto_fetch_minutes());
             assert_eq!(recovered.language, LanguagePreference::System);
         }

@@ -1,0 +1,73 @@
+import { CopyIcon, ExternalLinkIcon, FolderOpenIcon, FileDiffIcon, HistoryIcon } from "lucide-react";
+import { toast } from "sonner";
+import { ContextMenuItem } from "@/components/ui/context-menu";
+import { useTranslation } from "@/i18n";
+import { p4Api } from "@/lib/p4";
+import { gitApi } from "@/lib/git";
+import { openExternalDiff } from "@/lib/diff-tools";
+import { showTree } from "@/lib/p4-navigation";
+import { useP4Pick } from "@/state/p4-context";
+import type { P4FileSource } from "@/types/p4";
+
+export function CopyItem({ value, label }: { value: string; label: string }) {
+  const { t } = useTranslation();
+  return <ContextMenuItem disabled={!value} onSelect={async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(t("p4.copyDone"));
+    } catch {
+      toast.error(t("p4.couldNotCopy"));
+    }
+  }}><CopyIcon />{label}</ContextMenuItem>;
+}
+
+export function ChangeItems({ id, description, submitted = true }: { id: string; description: string; submitted?: boolean }) {
+  const { t } = useTranslation();
+  const { setView, selectSubmitted } = useP4Pick(["setView", "selectSubmitted"]);
+  return <>
+    {submitted && <ContextMenuItem onSelect={() => {
+      setView("submitted");
+      void selectSubmitted(id);
+    }}><ExternalLinkIcon />{t("p4.history.openChange")}</ContextMenuItem>}
+    <CopyItem value={id} label={t("p4.copyChangelist")} />
+    <CopyItem value={description} label={t("p4.copyDescription")} />
+  </>;
+}
+
+export function FileItems({ path, source }: { path: string; source?: P4FileSource }) {
+  const { t } = useTranslation();
+  const { connection } = useP4Pick(["connection"]);
+  async function openWorkspaceFile(reveal: boolean) {
+    if (!connection) return;
+    try {
+      const local = path.startsWith("//") ? (await p4Api.locate(connection, path)).local : path;
+      if (!local) return toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+      if (reveal) await gitApi.revealInFileManager(local);
+      else await gitApi.openInEditor(local);
+    } catch {
+      toast.error(t(reveal ? "p4.thatPathIsNotInThisWorkspace" : "p4.editorFailed"));
+    }
+  }
+  return <>
+    <ContextMenuItem onSelect={() => showTree(path.startsWith("//") ? "depot" : "workspace", path)}>
+      <HistoryIcon />{t("p4.fileHistoryAction")}
+    </ContextMenuItem>
+    {connection && source && <ContextMenuItem onSelect={() => {
+      void openExternalDiff({ kind: "perforce", connection, source })
+        .catch(() => toast.error(t("p4.externalDiffFailed")));
+    }}><FileDiffIcon />{t("p4.externalDiff")}</ContextMenuItem>}
+    {connection && source?.kind === "revision" && <ContextMenuItem onSelect={() => {
+      void openExternalDiff({ kind: "perforce", connection, source: { kind: "compare", request: {
+        path, base: { kind: "revision", depotPath: source.path, revision: source.revision }, head: { kind: "workspace" },
+      } } }).catch(() => toast.error(t("p4.externalDiffFailed")));
+    }}><FileDiffIcon />{t("p4.diffWorkspace")}</ContextMenuItem>}
+    {connection && <ContextMenuItem onSelect={() => void openWorkspaceFile(false)}>
+      <ExternalLinkIcon />{t("git-files.openEditor")}
+    </ContextMenuItem>}
+    {source && path.startsWith("//") && <ContextMenuItem onSelect={() => void openWorkspaceFile(true)}>
+      <FolderOpenIcon />{t("p4.fileExplorer")}
+    </ContextMenuItem>}
+    {source?.kind === "revision" && <CopyItem value={path + "#" + source.revision} label={t("p4.copyRevision")} />}
+    <CopyItem value={path} label={t("p4.copyFilePath")} />
+  </>;
+}

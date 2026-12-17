@@ -11,9 +11,9 @@ import type { AppPrefs } from "@/types/git";
 const calls = vi.hoisted(() => ({setView:vi.fn(),setP4View:vi.fn(),updatePrefs:vi.fn(),setOpenPanel:vi.fn()}));
 let prefs:AppPrefs;
 let vcs:"git"|"perforce";
-vi.mock("@/state/git-context", () => ({useGitPick:() => ({...calls,prefs,view:"changes",activeTab:{kind:"repo",vcs},openPanel:null})}));
+vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({...calls,prefs,view:"changes",activeTab:{kind:"repo",vcs},openPanel:null})}));
 vi.mock("@/state/p4-context", () => ({useP4:() => ({view:"pending",setView:calls.setP4View})}));
-vi.mock("@/components/lazy-dialogs", () => ({SettingsDialog:() => null}));
+vi.mock("@/components/workspace-dialogs", () => ({SettingsDialog:() => null}));
 let root:Root, container:HTMLDivElement;
 function rows() { return [...container.querySelectorAll<HTMLButtonElement>('[data-sidebar-view]')]; }
 function order() { return rows().map(node => node.dataset.sidebarView); }
@@ -40,10 +40,8 @@ it("saves a dragged Perforce view and restores its order after reopening", async
   await act(async () => root.unmount());root=createRoot(container);await render();expect(order()).toEqual(expected);
 });
 
-it("retains Git dragging and keeps its saved order separate from Perforce", async () => {
-  vcs="git";await render();await press("changes");await move(1000);await release();
-  expect(prefs.sidebarOrder).toEqual(["history","stash","files","changes"]);expect(prefs.p4SidebarOrder).toEqual(defaultPrefs.p4SidebarOrder);
-  vcs="perforce";await render();expect(order()).toEqual(defaultPrefs.p4SidebarOrder);expect(calls.setP4View).not.toHaveBeenCalled();
+it("does not offer Git views for unsupported tabs", async () => {
+  vcs="git";await render();expect(order()).toEqual([]);
 });
 
 it("saves the final drop even when movement and release occur before the next render", async () => {
@@ -58,7 +56,7 @@ it("restores the original order without saving when a drag is cancelled", async 
 
 it("does not save an unfinished drag into another repository type", async () => {
   await render();await press("pending");await move(1000);vcs="git";await render();await release();
-  expect(order()).toEqual(defaultPrefs.sidebarOrder);expect(calls.updatePrefs).not.toHaveBeenCalled();
+  expect(order()).toEqual([]);expect(calls.updatePrefs).not.toHaveBeenCalled();
 });
 
 it("keeps pointer and keyboard navigation and ignores small movements", async () => {

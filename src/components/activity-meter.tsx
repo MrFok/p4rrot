@@ -5,13 +5,15 @@ import { Popover } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { useActivities, useGitPick } from "@/state/git-context";
+import { useActivities, useActivityActions } from "@/state/activity-context";
+import { useWorkspacePick } from "@/state/workspace-context";
 import type { Activity } from "@/types/git";
 
 export function ActivityMeter() {
   const { t } = useTranslation();
   const titleId = useId();
-  const { activeTabId, cancelActivity } = useGitPick(["activeTabId", "cancelActivity"]);
+  const { activeTabId } = useWorkspacePick(["activeTabId"]);
+  const { cancelActivity } = useActivityActions();
   const activities = useActivities().filter((activity) => activity.tabId === activeTabId);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   if (activities.length === 0) return null;

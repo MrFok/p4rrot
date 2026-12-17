@@ -10,7 +10,7 @@ import { sameRepoPath } from "@/lib/format";
 import { errorMessage, isCancelled } from "@/lib/git";
 import { relativeToRoot } from "@/lib/p4";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-import { addScanFolders } from "@/lib/p4-workspace-scan";
+import { addScanFolders, forgetOfflineFolders, offlineFolders } from "@/lib/p4-workspace-scan";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { useP4 } from "@/state/p4-context";
 import type { P4CleanRequest, P4FileApproval } from "@/types/p4";
@@ -63,7 +63,7 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
   const root = p4.connection?.root ?? "";
   const clean = operation === "clean";
   const [request, setRequest] = useState<P4CleanRequest>(() => ({
-    scopes: scope && !sameRepoPath(root, scope) ? [scope] : [],
+    scopes: scope && !sameRepoPath(root, scope) ? [scope] : !clean && !scope ? offlineFolders(root) : [],
     restoreModified: true, restoreMissing: true, removeUntracked: true, includeIgnored: false,
   }));
   const [review, setReview] = useState<ScanResult | null>(null);
@@ -114,6 +114,7 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
       };
       const result = clean ? await p4.previewClean(request, controller.signal, onFolder) : await p4.previewReconcile(request.scopes, controller.signal, onFolder);
       if (mounted.current && !controller.signal.aborted) {
+        if (!clean && result.files.length === 0) forgetOfflineFolders(root, request.scopes);
         setReview(result);
         setPicked(new Set(result.files.map(file => file.path)));
       }
@@ -133,7 +134,10 @@ export function P4WorkspaceScanDialog({ operation, scope, onClose }: {
     try {
       const files = review.files.filter(file => picked.has(file.path)).map(({path, fingerprint}) => ({path, fingerprint}));
       if (clean) await p4.applyClean(request, files, review.fingerprint);
-      else await p4.applyReconcile(files, change, review.fingerprint, request.scopes);
+      else {
+        await p4.applyReconcile(files, change, review.fingerprint, request.scopes);
+        if (picked.size === review.files.length) forgetOfflineFolders(root, request.scopes);
+      }
       if (mounted.current) onClose();
     } catch (caught) {
       if (mounted.current) {

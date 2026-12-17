@@ -1,3 +1,4 @@
+import { forgetOfflineHistory } from "@/lib/p4-offline-history";
 import { errorCode } from "@/lib/native-error";
 import { useActivityActions } from "./activity-context";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
@@ -78,6 +79,10 @@ class LoginCancelled extends Error {
 }
 
 interface P4ContextValue {
+  offline: boolean;
+  workOffline: () => void;
+  reconnectAndReview: () => void;
+  cachedChanges: { pending: P4Changelist[]; submitted: P4Changelist[] } | null;
   specs: P4SpecActions;
   streamSpecs: P4StreamSpecActions;
   openIntegration: (initial?: P4IntegrationInitial) => void;
@@ -236,7 +241,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       });
     };
   }, []);
-  const [loginOpen, setLoginOpen] = useState(false);
+  const [login, setLogin] = useState<P4Dialogs["login"]>(null);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [integrationInitial, setIntegrationInitial] = useState<P4IntegrationInitial|null>(null);
   const openIntegration = useCallback((initial: P4IntegrationInitial = {}) => setIntegrationInitial(initial), []);
@@ -259,14 +264,21 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const submittedTokens = useRef(new Map<string, number>());
   const refreshing = useRef(new Set<string>());
   const sessionRef = useRef(session);
-  const loginRef = useRef<{ resolve: (value: string | null) => void } | null>(null);
+  const loginRef = useRef<{ connection: P4Connection; result: Promise<boolean>; finish: (success: boolean) => void } | null>(null);
   const activeTabRef = useRef(activeTab);
   const reconnectTabs = useRef(new Set<string>());
-  const activePerforceId = activeTab.kind === "repo" && activeTab.vcs === "perforce" ? activeTab.id : "";
+  const workspaceId = activeTab.kind === "repo" && activeTab.vcs === "perforce" ? activeTab.id : "";
+  const offlineKey = "p4rrot.offline." + workspaceId;
+  const [offlineTabs, setOfflineTabs] = useState<Record<string, boolean>>({});
+  const offline = !!workspaceId && (offlineTabs[workspaceId] ?? localStorage.getItem(offlineKey) === "1");
+  const [offlineViews, setOfflineViews] = useState<Record<string, P4View>>({});
+  const offlineView = offlineViews[workspaceId] ?? "pending";
+  const activePerforceId = offline ? "" : workspaceId;
+  const reviewAfterOpen = useRef(new Set<string>());
+  const cachedChanges = offline && session?.tabId === workspaceId ? session : null;
   const visibleSession = usableP4Session(session, activePerforceId, loading, error?.message ?? null);
   const submittedLoading = submittedBusy.has(`${activePerforceId}:list`) || submittedBusy.has(`${activePerforceId}:detail`);
   const [attempt, setAttempt] = useState(0);
-  const [loginTarget, setLoginTarget] = useState({ client: "", port: "" });
   const reconnect = useCallback(() => {
     reconnectTabs.current.add(activeTabRef.current.id);
     sessionRef.current = null;
@@ -275,8 +287,28 @@ export function P4Provider({ children }: { children: ReactNode }) {
     setAttempt((value) => value + 1);
   }, []);
 
+  const workOffline = useCallback(() => {
+    if (!workspaceId || mutationOwners.current.has(workspaceId)) return;
+    reviewAfterOpen.current.delete(workspaceId);
+    sessionRef.current = null;
+    setSession(cache.current.get(workspaceId) ?? null);
+    setLoading(false);
+    setError(null);
+    setOfflineTabs(previous => ({ ...previous, [workspaceId]: true }));
+    localStorage.setItem(offlineKey, "1");
+  }, [workspaceId, offlineKey]);
+
+  const reconnectAndReview = useCallback(() => {
+    reviewAfterOpen.current.add(workspaceId);
+    reconnect();
+    setOfflineTabs(previous => ({ ...previous, [workspaceId]: false }));
+  }, [workspaceId, reconnect]);
+
   useEffect(() => {
     const open = new Set(tabs.filter((tab) => tab.kind === "repo" && tab.vcs === "perforce").map((tab) => tab.id));
+    for (const tabId of reviewAfterOpen.current) {
+      if (!open.has(tabId)) reviewAfterOpen.current.delete(tabId);
+    }
     for (const tabId of cache.current.keys()) {
       if (!open.has(tabId)) cache.current.delete(tabId);
     }
@@ -291,20 +323,21 @@ export function P4Provider({ children }: { children: ReactNode }) {
     sessionRef.current = usableP4Session(candidate, activePerforceId, loading, error?.message ?? null);
   }, [activePerforceId, activeTab, error, loading, session]);
 
-  const askPassword = useCallback((connection: P4Connection) => {
-    setLoginTarget({ client: connection.client, port: connection.port });
-    return new Promise<string | null>((resolve) => {
-      loginRef.current?.resolve(null);
-      loginRef.current = { resolve };
-      setLoginOpen(true);
-    });
-  }, []);
-
-  const finishLogin = useCallback((password: string | null) => {
-    const pending = loginRef.current;
-    loginRef.current = null;
-    setLoginOpen(false);
-    pending?.resolve(password);
+  const askLogin = useCallback((connection: P4Connection) => {
+    const current = loginRef.current;
+    if (current && sameP4Connection(current.connection, connection)) return current.result;
+    current?.finish(false);
+    let settle!: (success: boolean) => void;
+    const result = new Promise<boolean>(resolve => { settle = resolve; });
+    const finish = (success: boolean) => {
+      if (loginRef.current?.finish !== finish) return;
+      loginRef.current = null;
+      setLogin(null);
+      settle(success);
+    };
+    loginRef.current = { connection, finish, result };
+    setLogin({ connection, finish });
+    return result;
   }, []);
 
   const guard = useCallback(
@@ -312,14 +345,13 @@ export function P4Provider({ children }: { children: ReactNode }) {
       return withP4Login(fn, async () => {
         const current = sessionRef.current;
         if (!current || !sameP4Connection(current.connection, connection)) throw new LoginCancelled();
-        const password = await askPassword(connection);
-        if (!password) throw new LoginCancelled();
+        const authenticated = await askLogin(connection);
+        if (!authenticated) throw new LoginCancelled();
         const latest = sessionRef.current;
         if (!latest || !sameP4Connection(latest.connection, connection)) throw new LoginCancelled();
-        await p4Api.login(connection, password);
       });
     },
-    [askPassword],
+    [askLogin],
   );
 
   const report = useCallback((caught: unknown) => {
@@ -464,7 +496,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
   }, [beginActivity, bumpFiles, endActivity, reloadPending, report]);
 
   useLayoutEffect(() => {
-    if (!activePerforceId) return;
+    if (!activePerforceId) {
+      if (offline) {
+        setSession(cache.current.get(workspaceId) ?? null);
+        setLoading(false);
+        setError(null);
+      }
+      return;
+    }
     const tab = activeTabRef.current;
     if (tab.kind !== "repo" || tab.vcs !== "perforce") return;
     const token = ++generation.current;
@@ -501,19 +540,23 @@ export function P4Provider({ children }: { children: ReactNode }) {
         let opened = await p4Api.open(target.path, onPreview);
         if (generation.current !== current) return;
         if (opened.status === "login") {
-          const password = await askPassword(opened.connection);
+          const authenticated = await askLogin(opened.connection);
           if (generation.current !== current) return;
-          if (!password) {
+          if (!authenticated) {
             setError({message: P4_LOGIN, code: "p4LoginRequired"});
             setLoading(false);
             return;
           }
-          await p4Api.login(opened.connection, password);
           opened = await p4Api.open(opened.connection.root || target.path, onPreview);
           if (generation.current !== current) return;
           if (opened.status !== "ready") throw new Error(t("p4.perforceRejectedThatPassword"));
         }
         publishWorkspace(opened, false);
+        localStorage.removeItem("p4rrot.offline." + target.id);
+        forgetOfflineHistory(target.path);
+        if (reviewAfterOpen.current.delete(target.id) && sameRepoPath(target.path, opened.connection.root)) {
+          setScanTarget({ operation: "reconcile", connection: opened.connection, tabId: target.id });
+        }
         void refreshRecents();
       } catch (caught) {
         if (generation.current !== current) return;
@@ -575,9 +618,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
     return () => {
       generation.current += 1;
-      finishLogin(null);
+      loginRef.current?.finish(false);
     };
-  }, [activePerforceId, attempt, askPassword, finishLogin, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
+  }, [activePerforceId, offline, workspaceId, attempt, askLogin, refresh, refreshRecents, remember, report, requestDiff, retargetRepoTab, setTabMeta]);
 
   useEffect(() => {
     const minutes = prefs.p4RefreshMinutes;
@@ -638,10 +681,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
   }, [patch]);
 
   const setView = useCallback((view: P4View) => {
+    if (offline) {
+      if (view !== "shelves") setOfflineViews(previous => ({ ...previous, [workspaceId]: view }));
+      return;
+    }
     patch({ view });
     const current = sessionRef.current;
     if (view === "pending" && current) requestDiff(current);
-  }, [patch, requestDiff]);
+  }, [patch, requestDiff, offline, workspaceId]);
 
   const refreshAfterMutation = useCallback(async (owner: Session, selected?: string, touched?: string[]) => {
     try {
@@ -1751,7 +1798,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       openIntegration,
       previewIntegration,
       applyIntegration,
-      view: visibleSession?.view ?? "pending",
+      view: offline ? offlineView : visibleSession?.view ?? "pending",
       setView,
       connection,
       pending: visibleSession?.pending ?? [],
@@ -1843,6 +1890,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
       revisionDiff,
       searchSubmitted,
       reconnect,
+      offline,
+      workOffline,
+      reconnectAndReview,
+      cachedChanges,
       connectionOpen,
       setConnectionOpen,
       saveConnection,
@@ -1912,6 +1963,11 @@ export function P4Provider({ children }: { children: ReactNode }) {
       previewReconcile,
       applyReconcile,
       reconnect,
+      offline,
+      offlineView,
+      workOffline,
+      reconnectAndReview,
+      cachedChanges,
       refresh,
       connectionOpen,
       saveConnection,
@@ -1969,8 +2025,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
         void sync();
       },
     } : null,
-    login: {open: loginOpen, ...loginTarget, finish: finishLogin},
-  }), [activePerforceId, connection, finishLogin, integrationInitial, loading, loginOpen, loginTarget, mutationLabels, scanTarget, setStreamOpen, setView, streamInitial, streamOpen, switchOutcome, switchTarget, sync]);
+    login,
+  }), [activePerforceId, connection, integrationInitial, loading, login, mutationLabels, scanTarget, setStreamOpen, setView, streamInitial, streamOpen, switchOutcome, switchTarget, sync]);
 
   return <P4StateProvider value={value}>
     <P4DialogContext.Provider value={dialogs}>{children}</P4DialogContext.Provider>

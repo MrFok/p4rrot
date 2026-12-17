@@ -190,9 +190,9 @@ export function FileTreeFilter({
 }) {
   useTranslation();
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b px-2">
+    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b px-2 py-1.5">
       {leading ?? <span className="shrink-0 px-1 text-sm font-medium">{title}</span>}
-      <div className="relative min-w-0 flex-1">
+      <div className="relative min-w-0 flex-[1_1_116px]">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={query}

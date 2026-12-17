@@ -477,18 +477,28 @@ fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
             in_hunk = true;
             continue;
         }
-        if !in_hunk || line.starts_with('\\') {
+        if !in_hunk {
             continue;
         }
         let Some(origin) = line.chars().next() else {
             continue;
         };
-        if origin != '+' && origin != '-' && origin != ' ' {
+        let metadata = line.starts_with("\\ ");
+        if !metadata && !matches!(origin, '+' | '-' | ' ') {
             continue;
         }
         if lines.len() >= MAX_DIFF_LINES {
             truncated = true;
             break;
+        }
+        if metadata {
+            lines.push(DiffLine {
+                kind: "meta".to_string(),
+                content: line.to_owned(),
+                old_lineno: None,
+                new_lineno: None,
+            });
+            continue;
         }
         let content = line[origin.len_utf8()..].to_string();
         let (kind, old_lineno, new_lineno) = match origin {
@@ -848,6 +858,19 @@ error: something failed for //depot/main/Other.ini#1
             created_change_id("Change 1234 created."),
             Some("1234".into())
         );
+    }
+
+    #[test]
+    fn missing_newline_marker_stays_on_its_side_without_consuming_a_line() {
+        let diff = parse_single_diff(
+            "@@ -1,1 +1,1 @@\n-same\n\\ No newline at end of file\n+same\n",
+            "//depot/main/test.txt",
+        );
+        assert_eq!(diff.lines[2].kind, "meta");
+        assert_eq!(diff.lines[2].content, "\\ No newline at end of file");
+        assert_eq!(diff.lines[2].old_lineno, None);
+        assert_eq!(diff.lines[2].new_lineno, None);
+        assert_eq!(diff.lines[3].new_lineno, Some(1));
     }
 
     #[test]

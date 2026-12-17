@@ -8,11 +8,12 @@ import { openDiffEditor, openExternalDiff, type DiffToolSource } from "@/lib/dif
 import { errorMessage } from "@/lib/git";
 import { useWorkspacePick } from "@/state/workspace-context";
 
-export function DiffToolbar({ textual, source, line = null, split, allowExternalDiff = true }: {
+export function DiffToolbar({ textual, source, line = null, split, onSplit, allowExternalDiff = true }: {
   textual: boolean;
   source?: DiffToolSource | null;
   line?: number | null;
   split?: boolean;
+  onSplit?: (split: boolean) => void;
   allowExternalDiff?: boolean;
 }) {
   useTranslation();
@@ -23,7 +24,7 @@ export function DiffToolbar({ textual, source, line = null, split, allowExternal
   return <div className="flex shrink-0 items-center gap-1">
     {textual ? <>
       <DiffSearchButton />
-      <HoverTip label={t("git-files.sideBySide")}><Button type="button" size="icon-xs" variant={sideBySide ? "secondary" : "ghost"} aria-pressed={sideBySide} aria-label={t("git-files.sideBySide")} onClick={() => void setDiffOptions({ split: !sideBySide })}><Columns2Icon /></Button></HoverTip>
+      <HoverTip label={t("git-files.sideBySide")}><Button type="button" size="icon-xs" variant={sideBySide ? "secondary" : "ghost"} aria-pressed={sideBySide} aria-label={t("git-files.sideBySide")} onClick={() => onSplit ? onSplit(!sideBySide) : void setDiffOptions({ split: !sideBySide })}><Columns2Icon /></Button></HoverTip>
       <HoverTip label={ignoreWhitespace ? t("git-files.whitespaceHint") : t("git-files.hideWhitespace")}><Button type="button" size="icon-xs" variant={ignoreWhitespace ? "secondary" : "ghost"} aria-pressed={ignoreWhitespace} aria-label={t("git-files.hideWhitespace")} onClick={() => void setDiffOptions({ ignoreWhitespace: !ignoreWhitespace })}><PilcrowIcon /></Button></HoverTip>
     </> : null}
     {source && allowExternalDiff ? <HoverTip label={t("git-files.openDiffTool")}><Button type="button" size="icon-xs" variant="ghost" aria-label={t("git-files.openDiffTool")} onClick={() => report(openExternalDiff(source))}><ExternalLinkIcon /></Button></HoverTip> : null}

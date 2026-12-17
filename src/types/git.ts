@@ -301,7 +301,6 @@ export interface ToolConfig {
 
 export interface AppPrefs {
   language: "system" | "en" | "zh-CN";
-  analyticsEnabled: boolean;
   httpProxy: { mode: "none" | "system" | "manual"; url: string };
   gitAvatarProvider: import("@/lib/avatar").GitAvatarProvider;
   p4AvatarProvider: "builtin";

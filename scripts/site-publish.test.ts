@@ -77,7 +77,7 @@ describe("website update publication", () => {
 async function publication() {
   vi.stubEnv("GITHUB_TRIGGERING_ACTOR", "maintainer");
   const root = await directory();
-  for (const filename of ["index.html", "zh-CN/index.html", "analytics/index.html", "updates/latest.json", "vercel.json"]) {
+  for (const filename of ["index.html", "zh-CN/index.html", "updates/latest.json", "vercel.json"]) {
     await mkdir(path.dirname(path.join(root, filename)), { recursive: true });
     await writeFile(path.join(root, filename), filename);
   }
@@ -174,9 +174,9 @@ describe("atomic website branch", () => {
 });
 
 describe("production website verification", () => {
-  it("checks deployed HTML, the sitemap, analytics, and the exact JSON with a revalidation policy", async () => {
+  it("checks deployed HTML, the sitemap, and the exact JSON with a revalidation policy", async () => {
     const input = await publication();
-    const routes: Record<string, string> = { "/": "index.html", "/zh-CN/": "zh-CN/index.html", "/analytics/": "analytics/index.html", "/updates/latest.json": "updates/latest.json", "/sitemap.xml": "sitemap.xml" };
+    const routes: Record<string, string> = { "/": "index.html", "/zh-CN/": "zh-CN/index.html", "/updates/latest.json": "updates/latest.json", "/sitemap.xml": "sitemap.xml" };
     const request = async (url: URL) => new Response(await readFile(path.join(input.directory, routes[url.pathname])), {
       headers: { "content-type": url.pathname.endsWith(".json") ? "application/json" : "text/html", "cache-control": "no-cache, must-revalidate" },
     });

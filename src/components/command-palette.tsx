@@ -1,4 +1,8 @@
-import { useWorkspaceNavigation } from "@/state/workspace-navigation";
+import { readShortcuts, watchShortcuts } from "@/lib/p4-shortcuts";
+import { requestWorkspaceAction, showTree } from "@/lib/p4-navigation";
+import { useWorkspaceActions } from "@/state/use-workspace-actions";
+import { useWorkspacePick } from "@/state/workspace-context";
+import { usePerforceNavigation } from "@/state/use-perforce-navigation";
 import { useTranslation } from "@/i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SearchIcon } from "lucide-react";
@@ -6,10 +10,8 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { normalizeRepoPath } from "@/lib/format";
 import { fuzzyScore } from "@/lib/fuzzy";
-import { SHORTCUTS, formatCombo, isComposingKey, isEditableTarget, matchesCombo, type ShortcutId } from "@/lib/shortcuts";
+import { SHORTCUTS, formatCombo, isComposingKey, isEditableTarget, matchesCombo, type KeyCombo, type ShortcutId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
-import { WELCOME_TAB_ID, useGitPick } from "@/state/git-context";
-import { asVcs } from "@/state/session";
 import { useP4 } from "@/state/p4-context";
 
 interface Command {
@@ -18,7 +20,7 @@ interface Command {
   group: string;
   detail?: string;
   shortcut?: ShortcutId;
-  /** Generated per branch or repository; only a few show until the user types. */
+  combos?: KeyCombo[];
   dynamic?: boolean;
   run: () => void;
 }
@@ -28,47 +30,16 @@ const QUIET_LIMIT = 6;
 /** Owns the app-wide shortcuts and the command palette that lists them. */
 export function CommandCenter() {
   const { t } = useTranslation();
-  const { openPath, openFolder } = useWorkspaceNavigation();
-  const git = useGitPick([
-    "snapshot",
-    "recents",
-    "tabs",
-    "activeTabId",
-    "prefs",
-    "openPanel",
-    "setOpenPanel",
-    "setView",
-    "setActiveTab",
-    "closeRepo",
-    "refreshRepository",
-    "fetchRemote",
-    "fetchAllRemotes",
-    "pullRemote",
-    "pushRemote",
-    "stashSave",
-    "undoLastCommit",
-    "checkoutBranch",
-    "openInEditor",
-    "openTerminal",
-    "revealRepo",
-    "applyPatch",
-    "setDiffOptions",
-    "updatePrefs",
-  ]);
+  const { openWorkspace, openFolder } = usePerforceNavigation();
+  const workspace = useWorkspaceActions();
+  const { prefs, recents, openPanel, setOpenPanel, setDiffOptions } = useWorkspacePick(["prefs","recents","openPanel","setOpenPanel","setDiffOptions"]);
+  const { activeTabId, tabs } = workspace;
   const p4 = useP4();
-  const {
-    snapshot,
-    recents,
-    tabs,
-    activeTabId,
-    prefs,
-    openPanel,
-    setOpenPanel,
-  } = git;
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const perforceOpen = activeTab?.kind === "repo" && activeTab.vcs === "perforce";
-  const repoOpen = activeTabId !== WELCOME_TAB_ID && snapshot !== null && !perforceOpen;
 
+  const [bindings, setBindings] = useState(readShortcuts);
+  useEffect(() => watchShortcuts(() => setBindings(readShortcuts())), []);
   const commands = useMemo(() => {
     const list: Command[] = [];
     const cycle = (step: number) => {
@@ -76,84 +47,42 @@ export function CommandCenter() {
       const index = tabs.findIndex((tab) => tab.id === activeTabId);
       const start = index < 0 ? (step > 0 ? -1 : 0) : index;
       const next = tabs[(start + step + tabs.length) % tabs.length];
-      if (next) git.setActiveTab(next.id);
+      if (next) workspace.setActiveTab(next.id);
     };
-    if (perforceOpen) {
+    if (perforceOpen && p4.offline) {
       list.push(
+        { id: "offline-edit", label: t("p4.checkOut"), group: t("p4.workspace"), shortcut: "checkout", run: () => requestWorkspaceAction("checkout") },
+        { id: "offline-pending", label: t("p4.pending"), group: t("p4.workspace"), shortcut: "viewChanges", run: () => p4.setView("pending") },
+        { id: "offline-history", label: t("p4.submitted"), group: t("p4.workspace"), shortcut: "viewHistory", run: () => p4.setView("submitted") },
+        { id: "offline-files", label: t("p4.workspace"), group: t("p4.workspace"), shortcut: "workspaceTree", run: () => p4.setView("workspace") },
+      );
+    }
+    if (perforceOpen && !p4.offline) {
+      list.push(
+        { id: "depot-tree", label: t("p4.depot"), group: t("desktop.commandPalette.navigate"), shortcut: "depotTree", run: () => showTree("depot") },
+        { id: "workspace-tree", label: t("p4.workspace"), group: t("desktop.commandPalette.navigate"), shortcut: "workspaceTree", run: () => showTree("workspace") },
+        { id: "workspaces", label: t("p4.editWorkspace"), group: t("desktop.commandPalette.navigate"), shortcut: "workspaces", run: () => p4.setWorkspaceOpen(true) },
         { id: "view-pending", label: t("desktop.commandPalette.go_to_pending"), group: t("desktop.commandPalette.navigate"), shortcut: "viewChanges", run: () => p4.setView("pending") },
         { id: "view-submitted", label: t("desktop.commandPalette.go_to_history"), group: t("desktop.commandPalette.navigate"), shortcut: "viewHistory", run: () => p4.setView("submitted") },
         { id: "view-workspace", label: t("desktop.commandPalette.go_to_workspace"), group: t("desktop.commandPalette.navigate"), shortcut: "viewFiles", run: () => p4.setView("workspace") },
+        ...(p4.view === "workspace" ? [{ id: "check-out", label: t("p4.checkOut"), group: t("p4.workspace"), shortcut: "checkout" as const, run: () => requestWorkspaceAction("checkout") }] : []),
+        ...(p4.view === "pending" ? [{ id: "submit-dialog", label: t("p4.submitChangelist"), group: t("p4.pending"), shortcut: "submitDialog" as const, run: () => requestWorkspaceAction("submit") }] : []),
         { id: "sync", label: t("desktop.commandPalette.get_latest"), group: t("desktop.appSidebar.workspace"), shortcut: "fetch", run: () => void p4.sync() },
         { id: "integrate-paths", label:t("p4.integration.title"), group:t("desktop.appSidebar.workspace"), run:() => p4.openIntegration() },
         { id: "team-shelves", label: t("p4.shelves.title"), group: t("desktop.appSidebar.workspace"), shortcut: "viewStash", run: () => p4.setView("shelves") },
-        ...(p4.connection?.stream ? [{ id: "switch-stream", label:t("p4.switchStream.title"), group:t("desktop.appSidebar.workspace"), run:() => p4.setWorkspaceOpen(true) }, { id: "stream-integration", label: t("p4.streams.title"), group: t("desktop.appSidebar.workspace"), run: () => p4.setStreamOpen(true) }] : []),
+        ...(p4.connection?.stream ? [{ id: "switch-stream", label:t("p4.switchStream.title"), group:t("desktop.appSidebar.workspace"), run:() => p4.setWorkspaceOpen(true) }, { id: "stream-integration", shortcut: "streams" as const, label: t("p4.streams.title"), group: t("desktop.appSidebar.workspace"), run: () => p4.setStreamOpen(true) }] : []),
         { id: "reconcile", label: t("desktop.commandPalette.reconcile_offline_work"), group: t("desktop.appSidebar.workspace"), run: () => void p4.reconcile() },
         { id: "clean-workspace", label: t("p4.clean.title"), group: t("desktop.appSidebar.workspace"), run: () => p4.openClean() },
-        { id: "refresh-p4", label: t("desktop.commandPalette.refresh_workspace"), group: t("desktop.appSidebar.workspace"), run: () => void p4.refresh() },
-        { id: "editor", label: t("desktop.appHeader.open_in_editor"), group: t("desktop.commandPalette.repository"), shortcut: "openInEditor", run: () => void git.openInEditor() },
-        { id: "terminal", label: t("desktop.appHeader.open_terminal"), group: t("desktop.commandPalette.repository"), shortcut: "openTerminal", run: () => void git.openTerminal() },
-        { id: "reveal", label: t("desktop.sshKeysSettings.open_folder"), group: t("desktop.commandPalette.repository"), run: () => void git.revealRepo() },
-        { id: "close", label: t("desktop.commandPalette.close_repository"), group: t("desktop.commandPalette.repository"), shortcut: "closeRepository", run: () => git.closeRepo() },
+        { id: "refresh-p4", shortcut: "refreshWorkspace", label: t("desktop.commandPalette.refresh_workspace"), group: t("desktop.appSidebar.workspace"), run: () => void p4.refresh() },
+        { id: "editor", label: t("desktop.appHeader.open_in_editor"), group: t("desktop.commandPalette.repository"), shortcut: "openInEditor", run: () => void workspace.openInEditor() },
+        { id: "terminal", label: t("desktop.appHeader.open_terminal"), group: t("desktop.commandPalette.repository"), shortcut: "openTerminal", run: () => void workspace.openTerminal() },
+        { id: "reveal", label: t("desktop.sshKeysSettings.open_folder"), group: t("desktop.commandPalette.repository"), run: () => void workspace.revealRepo() },
+        { id: "close", label: t("desktop.commandPalette.close_repository"), group: t("desktop.commandPalette.repository"), shortcut: "closeRepository", run: () => workspace.closeRepo() },
         {
           id: "toggle-split",
           label: prefs.diffSplit ? t("desktop.commandPalette.show_diffs_inline") : t("desktop.commandPalette.show_diffs_side_by_side"),
           group: t("desktop.commandPalette.view"),
-          run: () => void git.setDiffOptions({ split: !prefs.diffSplit }),
-        },
-      );
-    }
-    if (repoOpen) {
-      list.push(
-        { id: "view-changes", label: t("desktop.commandPalette.go_to_changes"), group: t("desktop.commandPalette.navigate"), shortcut: "viewChanges", run: () => git.setView("changes") },
-        { id: "view-history", label: t("desktop.commandPalette.go_to_history"), group: t("desktop.commandPalette.navigate"), shortcut: "viewHistory", run: () => git.setView("history") },
-        { id: "view-stash", label: t("desktop.commandPalette.go_to_stash"), group: t("desktop.commandPalette.navigate"), shortcut: "viewStash", run: () => git.setView("stash") },
-        { id: "view-files", label: t("desktop.commandPalette.go_to_files"), group: t("desktop.commandPalette.navigate"), shortcut: "viewFiles", run: () => git.setView("files") },
-        { id: "refresh", label: t("common.refresh"), group: t("desktop.commandPalette.repository"), run: () => void git.refreshRepository() },
-        { id: "fetch", label: t("desktop.appToolbar.fetch"), group: t("desktop.appToolbar.remote"), shortcut: "fetch", run: () => void git.fetchRemote() },
-        { id: "fetch-all", label: t("desktop.commandPalette.fetch_all_remotes"), group: t("desktop.appToolbar.remote"), run: () => void git.fetchAllRemotes() },
-        {
-          id: "pull",
-          label: prefs.pullRebase ? t("desktop.commandPalette.pull_rebase") : t("desktop.commandPalette.pull_merge"),
-          group: t("desktop.appToolbar.remote"),
-          shortcut: "pull",
-          run: () => void git.pullRemote(undefined, prefs.pullRebase),
-        },
-        {
-          id: "pull-other",
-          label: prefs.pullRebase ? t("desktop.commandPalette.pull_with_merge") : t("desktop.commandPalette.pull_with_rebase"),
-          group: t("desktop.appToolbar.remote"),
-          run: () => void git.pullRemote(undefined, !prefs.pullRebase),
-        },
-        { id: "push", label: t("desktop.appToolbar.push"), group: t("desktop.appToolbar.remote"), shortcut: "push", run: () => void git.pushRemote() },
-        ...(snapshot?.repo.headId ? [{ id: "new-branch", label: t("desktop.commandPalette.new_branch"), group: t("common.branch"), shortcut: "newBranch" as const, run: () => setOpenPanel("new-branch") }] : []),
-        { id: "stash-all", label: t("desktop.commandPalette.stash_all_changes"), group: t("desktop.appSidebar.changes"), shortcut: "stashAll", run: () => void git.stashSave("", true) },
-        { id: "undo-commit", label: t("desktop.commandPalette.undo_last_commit"), group: t("desktop.appSidebar.changes"), run: () => void git.undoLastCommit() },
-        { id: "apply-patch", label: t("desktop.commandPalette.apply_patch"), group: t("desktop.appSidebar.changes"), run: () => void git.applyPatch() },
-        { id: "reflog", label: t("desktop.commandPalette.show_reflog"), group: t("desktop.appSidebar.history"), shortcut: "reflog", run: () => setOpenPanel("reflog") },
-        { id: "sparse-checkout", label: t("git.sparse.title"), detail: t("git.sparse.command"), group: t("desktop.commandPalette.repository"), run: () => setOpenPanel("sparse-checkout") },
-        { id: "lfs", label: t("git.lfs.title"), detail: t("git.lfs.description"), group: t("desktop.commandPalette.repository"), run: () => setOpenPanel("lfs") },
-        ...(!snapshot?.repo.operation ? [{ id: "add-submodule", label: t("git.submodule.addTitle"), group: t("desktop.commandPalette.repository"), run: () => setOpenPanel("add-submodule") }] : []),
-        { id: "editor", label: t("desktop.appHeader.open_in_editor"), group: t("desktop.commandPalette.repository"), shortcut: "openInEditor", run: () => void git.openInEditor() },
-        { id: "terminal", label: t("desktop.appHeader.open_terminal"), group: t("desktop.commandPalette.repository"), shortcut: "openTerminal", run: () => void git.openTerminal() },
-        { id: "reveal", label: t("desktop.sshKeysSettings.open_folder"), group: t("desktop.commandPalette.repository"), run: () => void git.revealRepo() },
-        { id: "close", label: t("desktop.commandPalette.close_repository"), group: t("desktop.commandPalette.repository"), shortcut: "closeRepository", run: () => git.closeRepo() },
-        {
-          id: "toggle-split",
-          label: prefs.diffSplit ? t("desktop.commandPalette.show_diffs_inline") : t("desktop.commandPalette.show_diffs_side_by_side"),
-          group: t("desktop.commandPalette.view"),
-          run: () => void git.setDiffOptions({ split: !prefs.diffSplit }),
-        },
-        {
-          id: "toggle-whitespace",
-          label: prefs.diffIgnoreWhitespace ? t("desktop.commandPalette.show_whitespace_changes") : t("desktop.commandPalette.hide_whitespace_changes"),
-          group: t("desktop.commandPalette.view"),
-          run: () => void git.setDiffOptions({ ignoreWhitespace: !prefs.diffIgnoreWhitespace }),
-        },
-        {
-          id: "toggle-tree",
-          label: prefs.changesTree ? t("desktop.commandPalette.list_changed_files_flat") : t("desktop.commandPalette.group_changed_files_by_folder"),
-          group: t("desktop.commandPalette.view"),
-          run: () => void git.updatePrefs({ ...prefs, changesTree: !prefs.changesTree }),
+          run: () => void setDiffOptions({ split: !prefs.diffSplit }),
         },
       );
     }
@@ -163,28 +92,6 @@ export function CommandCenter() {
       { id: "previous-tab", label: t("desktop.commandPalette.previous_tab"), group: t("desktop.commandPalette.navigate"), shortcut: "previousTab", run: () => cycle(-1) },
       { id: "settings", label: t("common.settings"), group: t("desktop.commandPalette.app"), shortcut: "settings", run: () => setOpenPanel("settings") },
     );
-    if (repoOpen) {
-      const branch = snapshot.repo.currentBranch;
-      for (const local of snapshot.branches.local) {
-        if (local.name === branch) continue;
-        list.push({
-          id: `branch:${local.name}`,
-          label: t("desktop.commandPalette.switchBranch", { name: local.name }),
-          group: t("desktop.commandPalette.branches"),
-          dynamic: true,
-          run: () => void git.checkoutBranch(local.name),
-        });
-      }
-      for (const remote of snapshot.branches.remote) {
-        list.push({
-          id: `remote:${remote.name}`,
-          label: t("desktop.commandPalette.checkoutBranch", { name: remote.name }),
-          group: t("desktop.appHeader.remote_branches"),
-          dynamic: true,
-          run: () => void git.checkoutBranch(remote.name),
-        });
-      }
-    }
     const open = new Set(tabs.flatMap((tab) => (tab.kind === "repo" ? [normalizeRepoPath(tab.path)] : [])));
     for (const recent of recents) {
       if (open.has(normalizeRepoPath(recent.path))) continue;
@@ -194,11 +101,16 @@ export function CommandCenter() {
         detail: recent.path,
         group: t("desktop.appMenu.recent_repositories"),
         dynamic: true,
-        run: () => void openPath(recent.path, recent.vcs ? asVcs(recent.vcs) : undefined),
+        run: () => openWorkspace(recent.path),
       });
     }
+    for (const command of list) {
+      if (!command.shortcut) continue;
+      const override = bindings[command.shortcut];
+      command.combos = override ? [override] : SHORTCUTS[command.shortcut];
+    }
     return list;
-  }, [t, activeTabId, openPath, openFolder, git, p4, perforceOpen, prefs, recents, repoOpen, setOpenPanel, snapshot, tabs]);
+  }, [bindings, t, activeTabId, openWorkspace, openFolder, workspace, p4, perforceOpen, prefs, recents, setDiffOptions, setOpenPanel, tabs]);
 
   const commandsRef = useRef(commands);
   const panelRef = useRef(openPanel);
@@ -210,6 +122,7 @@ export function CommandCenter() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
+      if (event.key === "F5" || SHORTCUTS.workspaceTree.some(combo => matchesCombo(event, combo))) event.preventDefault();
       const otherDialog = panelRef.current !== "palette" && document.querySelector('[role="dialog"]') !== null;
       if (SHORTCUTS.palette.some((combo) => matchesCombo(event, combo))) {
         if (otherDialog) return;
@@ -217,17 +130,16 @@ export function CommandCenter() {
         setOpenPanel(panelRef.current === "palette" ? null : "palette");
         return;
       }
-      if (otherDialog || panelRef.current === "palette" || isEditableTarget(event.target)) return;
+      if (otherDialog || panelRef.current === "palette" || isEditableTarget(event.target) || document.querySelector('[role="menu"]')) return;
       for (const command of commandsRef.current) {
-        if (!command.shortcut) continue;
-        if (!SHORTCUTS[command.shortcut].some((combo) => matchesCombo(event, combo))) continue;
+        if (!command.combos?.some((combo) => matchesCombo(event, combo))) continue;
         event.preventDefault();
-        command.run();
+        if (!event.repeat) command.run();
         return;
       }
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [setOpenPanel]);
 
   return (
@@ -338,7 +250,7 @@ function PaletteBody({ commands, onRun }: { commands: Command[]; onRun: (command
               ) : null}
             </span>
             <span className="shrink-0 text-[11px] text-muted-foreground">{command.group}</span>
-            {command.shortcut ? <Kbd>{formatCombo(SHORTCUTS[command.shortcut][0])}</Kbd> : null}
+            {command.combos ? <Kbd>{formatCombo(command.combos[0])}</Kbd> : null}
           </button>
         ))}
       </div>

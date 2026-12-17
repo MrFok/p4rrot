@@ -16,7 +16,6 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         main: path.resolve(root, "index.html"),
-        analytics: path.resolve(root, "analytics/index.html"),
       },
     },
   },

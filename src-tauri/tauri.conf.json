@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "RebaseRaven",
+  "productName": "p4rrot",
+  "mainBinaryName": "p4rrot",
   "version": "0.1.26",
-  "identifier": "com.rebaseraven.app",
+  "identifier": "app.p4rrot.desktop",
   "build": {
     "beforeDevCommand": "npm run vite",
     "devUrl": "http://localhost:1420",
@@ -12,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "RebaseRaven",
+        "title": "p4rrot",
         "width": 1280,
         "height": 840,
         "minWidth": 960,
@@ -30,7 +31,7 @@
         "default-src": "'self'",
         "script-src": "'self'",
         "connect-src": "'self' ipc: http://ipc.localhost",
-        "frame-src": "https://rebaseraven.flyandnotdown.com/analytics/",
+        "frame-src": "'none'",
         "img-src": "'self' data: blob:",
         "style-src": "'self' 'unsafe-inline'",
         "font-src": "'self' data:",
@@ -41,7 +42,7 @@
         "default-src": "'self'",
         "script-src": "'self' 'unsafe-inline'",
         "connect-src": "'self' ipc: http://ipc.localhost ws://localhost:1420 ws://localhost:1421",
-        "frame-src": "https://rebaseraven.flyandnotdown.com/analytics/",
+        "frame-src": "'none'",
         "img-src": "'self' data: blob:",
         "style-src": "'self' 'unsafe-inline'",
         "font-src": "'self' data:",
@@ -73,18 +74,5 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
-  },
-  "plugins": {
-    "updater": {
-      "requireSignedVersion": true,
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMzRDcxMEU5RjE5MURGRQpSV1QrSFJtZkRuRTlEQ0ZtSWg0MjhvZ1VONml1c053L1J5QmJtZmhmOGRBa2hZNElySWhQcXdRSwo=",
-      "endpoints": [
-        "https://rebaseraven.flyandnotdown.com/updates/latest.json",
-        "https://github.com/FlyAndNotDown/RebaseRaven/releases/latest/download/latest.json"
-      ],
-      "windows": {
-        "installMode": "passive"
-      }
-    }
   }
 }

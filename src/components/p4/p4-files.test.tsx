@@ -5,12 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { P4TreeCacheProvider } from "./p4-tree-cache";
 import { P4Files } from "./p4-files";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { requestWorkspaceAction } from "@/lib/p4-navigation";
 import { setLanguagePreference } from "@/i18n";
 import type { P4DirEntry, P4EntryStatus, P4FileSearch } from "@/types/p4";
-import { analyticsP4FilesMode } from "@/state/analytics-screen";
 
-const actions=vi.hoisted(()=>({listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),closeSearch:vi.fn(),cancel:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
-vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({connection:actions.connection,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
+const actions=vi.hoisted(()=>({fileAction:vi.fn(),listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),closeSearch:vi.fn(),cancel:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
+vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({connection:actions.connection,fileAction:actions.fileAction,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
 vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch}),cancelDepotSearch:actions.cancel}}));
 vi.mock("@/components/p4/p4-file-history",()=>({P4FileHistory:({path}:{path:string})=><div data-file-history={path}/> }));
 vi.mock("@/components/p4/p4-file-view",()=>({P4FileView:({path}:{path:string})=><div data-file-view={path}/> }));
@@ -30,13 +30,15 @@ beforeEach(()=>{
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();});
 
-it("reports the selected file-tree mode and clears it when leaving the files view",async()=>{
-  await render();expect(analyticsP4FilesMode()).toBe("workspace");
-  const depot=[...container.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent?.trim()==="Depot")!;
-  await act(async()=>depot.click());expect(depot.getAttribute("aria-pressed")).toBe("true");
-  expect(analyticsP4FilesMode()).toBe("depot");
-  await act(async()=>root.render(null));expect(analyticsP4FilesMode()).toBe("workspace");
-  await render();expect(analyticsP4FilesMode()).toBe("workspace");
+it("switches to Depot and defaults to Workspace when reopened", async () => {
+  const depot = () => [...container.querySelectorAll("button")].find(button => button.textContent?.trim() === "Depot")!;
+  await render();
+  expect(depot().getAttribute("aria-pressed")).toBe("false");
+  await act(async () => depot().click());
+  expect(depot().getAttribute("aria-pressed")).toBe("true");
+  await act(async () => root.render(null));
+  await render();
+  expect(depot().getAttribute("aria-pressed")).toBe("false");
 });
 
 it("scopes directory reconciliation and cleanup to the right-clicked folder", async () => {
@@ -292,4 +294,29 @@ it("restores expanded folders only for the same session connection", async () =>
   await render();
   expect(rows("/workspace/cache/child.txt")).toHaveLength(0);
   expect(rows("/workspace/cache")[0].getAttribute("aria-expanded")).toBe("false");
+});
+
+it("keeps the depot selected when switching between pending changes and history", async () => {
+  async function show(panel: string) {
+    await act(async () => root.render(
+      <TooltipProvider><P4TreeCacheProvider><P4Files><div>{panel}</div></P4Files></P4TreeCacheProvider></TooltipProvider>
+    ));
+  }
+  await show("Pending");
+  const depot = [...container.querySelectorAll("button")].find(button => button.textContent === "Depot")!;
+  await act(async () => depot.click());
+  await show("History");
+  expect(container.textContent).toContain("History");
+  expect(container.contains(depot)).toBe(true);
+  expect(depot.getAttribute("aria-pressed")).toBe("true");
+  expect(actions.listDepot).toHaveBeenCalledOnce();
+});
+
+it("checks out only the selected file and ignores checkout without a selection", async () => {
+  await render();
+  await act(async () => requestWorkspaceAction("checkout"));
+  expect(actions.fileAction).not.toHaveBeenCalled();
+  await act(async () => rows("/workspace/output.tmp")[0].click());
+  await act(async () => requestWorkspaceAction("checkout"));
+  expect(actions.fileAction).toHaveBeenCalledExactlyOnceWith("edit", ["/workspace/output.tmp"]);
 });

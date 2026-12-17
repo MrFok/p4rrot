@@ -8,11 +8,11 @@ import { setLanguagePreference } from "@/i18n";
 import type { FileDiff } from "@/types/diff";
 import type { P4Changelist, P4HistoryCursor, P4Revision } from "@/types/p4";
 
-const calls = vi.hoisted(() => ({ filelog: vi.fn(), revisionDiff: vi.fn(), describeSubmitted: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn() }));
+const calls = vi.hoisted(() => ({ filelog: vi.fn(), compareFiles: vi.fn(), revisionDiff: vi.fn(), describeSubmitted: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn() }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => "" }));
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => calls }));
 vi.mock("@/components/p4/p4-diff", () => ({ P4Diff: ({ diff, fileSource }: { diff: FileDiff | null; fileSource?: { path: string; revision: string } }) => <div data-diff-source={JSON.stringify(fileSource)}>{diff?.path}</div> }));
 vi.mock("@/components/p4/p4-get-revision-dialog", () => ({ P4GetRevisionDialog: () => null }));
-vi.mock("@/components/author-avatar", () => ({ AuthorAvatar: () => <span /> }));
 vi.mock("@/components/ui/resizable", () => ({ ResizablePanelGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>, ResizablePanel: ({ children }: { children: ReactNode }) => <div>{children}</div>, ResizableHandle: () => null }));
 
 const revision = (rev: string, change = rev, depotPath = "//depot/app.ts"): P4Revision => ({ rev, change, depotPath, action: "edit", user: "alice", time: 1, description: `Change ${change}` });
@@ -33,7 +33,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 
 it("shows the clicked revision immediately and lets its changelist files drive the diff", async () => {
   await render(); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "3");
-  expect(document.querySelector('input')).toBeNull(); expect(document.body.textContent).not.toContain("Compare");
+  expect(document.querySelector('input')).toBeNull(); expect(button("Compare revisions")).toBeDefined();
   await act(async () => button("theme.ts").click()); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3");
   await clickRevision(1, true); expect(calls.describeSubmitted).toHaveBeenLastCalledWith("2"); expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "2");
 });
@@ -71,4 +71,34 @@ it("keeps history focused on revision details and diff without nested view contr
   expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/theme.ts", "3");
   expect(document.querySelector('[role="group"][aria-label="File view"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Line history");
+});
+
+it("opens the right-clicked revision changelist even when another revision is selected", async () => {
+  await render();
+  const other = container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")[1];
+  await act(async () => other.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => node.textContent === "View changelist");
+  expect(item).toBeDefined();
+  await act(async () => item!.click());
+  expect(calls.setView).toHaveBeenCalledWith("submitted");
+  expect(calls.selectSubmitted).toHaveBeenCalledExactlyOnceWith("2");
+});
+
+it("compares non-adjacent revisions in chronological order and swaps the exact external pair", async () => {
+  const path = "//depot/app.ts";
+  calls.filelog.mockResolvedValue({ revisions: [revision("9", "140"), revision("8", "103"), revision("2", "75")], next: null });
+  calls.compareFiles.mockResolvedValue(diff(path));
+  await render();
+  const other = container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")[2];
+  await act(async () => other.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })));
+  const base = { kind: "revision", depotPath: path, revision: "2" };
+  const head = { ...base, revision: "9" };
+  expect(calls.compareFiles).toHaveBeenLastCalledWith({ path, base, head });
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("CL 75");
+  expect(dialog.textContent).toContain("CL 140");
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Swap sides"]')!.click());
+  expect(calls.compareFiles).toHaveBeenLastCalledWith({ path, base: head, head: base });
+  expect(JSON.parse(dialog.querySelector("[data-diff-source]")!.getAttribute("data-diff-source")!))
+    .toEqual({ kind: "compare", request: { path, base: head, head: base } });
 });

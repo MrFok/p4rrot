@@ -1272,8 +1272,8 @@ fn move_file_paths(root: &Path, source: &str, destination: &str) -> AppResult<(P
     Ok((source, target))
 }
 
-pub fn login(connection: &P4Connection, password: &str) -> AppResult<()> {
-    cli::login(&env_for(connection), password)
+pub fn login(connection: &P4Connection, password: &str, code: &str) -> AppResult<cli::LoginStep> {
+    cli::sign_in(&env_for(connection), password, code)
 }
 
 pub fn create_workspace(
