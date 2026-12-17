@@ -3053,17 +3053,23 @@ mod tests {
     #[test]
     fn file_content_diffs_keep_additions_deletions_and_missing_final_newlines() {
         let added = content_file_diff("notes.txt", b"first\r\nlast", false, false, false);
-        assert_eq!(added.lines.len(), 3);
+        assert_eq!(added.lines.len(), 4);
         assert_eq!(added.lines[1].content, "first");
         assert_eq!(added.lines[2].content, "last");
         assert_eq!(added.lines[2].kind, "add");
         assert_eq!(added.lines[2].new_lineno, Some(2));
         assert_eq!(added.lines[2].old_lineno, None);
+        assert_eq!(added.lines[3].kind, "meta");
+        assert_eq!(added.lines[3].content, "\\ No newline at end of file");
+        assert_eq!(added.lines[3].old_lineno, None);
+        assert_eq!(added.lines[3].new_lineno, None);
         let deleted = content_file_diff("notes.txt", b"first\nlast", false, false, true);
+        assert_eq!(deleted.lines.len(), 4);
         assert_eq!(deleted.lines[0].content, "@@ -1,2 +0,0 @@");
         assert_eq!(deleted.lines[2].kind, "delete");
         assert_eq!(deleted.lines[2].old_lineno, Some(2));
         assert_eq!(deleted.lines[2].new_lineno, None);
+        assert_eq!(deleted.lines[3].kind, "meta");
         assert!(content_file_diff("image.bin", b"data\0", false, false, false).binary);
         assert!(content_file_diff("image.bin", b"data", false, true, false).binary);
         assert!(content_file_diff("notes.txt", b"data", true, false, false).truncated);
@@ -3073,6 +3079,7 @@ mod tests {
         assert!(limited.truncated);
         let unicode =
             content_file_diff("notes.txt", "cafe\u{301}\n".as_bytes(), false, false, false);
+        assert_eq!(unicode.lines.len(), 2);
         assert_eq!(unicode.lines[1].content, "cafe\u{301}");
     }
 

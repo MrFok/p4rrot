@@ -513,7 +513,11 @@ pub fn stream_change_diff(
 }
 
 fn definition_diff(path: &str, text: &str, deleted: bool) -> FileDiff {
-    super::workspace::content_file_diff(path, review_text(text).as_bytes(), false, false, deleted)
+    let mut normalized = review_text(text);
+    if !normalized.is_empty() {
+        normalized.push('\n');
+    }
+    super::workspace::content_file_diff(path, normalized.as_bytes(), false, false, deleted)
 }
 
 fn missing_revision(message: &str) -> bool {
