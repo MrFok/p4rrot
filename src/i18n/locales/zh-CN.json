@@ -6,7 +6,12 @@
     "status": "第 {{index}} 个差异块，共 {{total}} 个",
     "previous": "上一个差异块",
     "next": "下一个差异块",
-    "expand": "再显示 {{count}} 行（已隐藏 {{remaining}} 行）",
+    "hidden_one": "已隐藏 {{value}} 行未更改的内容",
+    "hidden_other": "已隐藏 {{value}} 行未更改的内容",
+    "expandAbove": "向上展开 {{count}} 行",
+    "expandBelow": "向下展开 {{count}} 行",
+    "expandAll_one": "显示隐藏的 {{value}} 行",
+    "expandAll_other": "展开全部 {{value}} 行隐藏内容",
     "incomplete": "差异已截断，审阅内容不完整。"
   },
   "offlineReview": {

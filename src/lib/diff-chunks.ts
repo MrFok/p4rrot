@@ -1,7 +1,17 @@
 import { splitRows, type SplitRow } from "./diff-select";
 import type { FileDiff } from "@/types/diff";
 
-export type ReviewRow = SplitRow | { kind: "gap"; start: number; count: number };
+export type ContextGap = { kind: "gap"; start: number; count: number };
+export type ReviewRow = SplitRow | ContextGap;
+export type ExpandDirection = "above" | "below" | "all";
+export const CONTEXT_STEP = 20;
+
+export function expandContext(gap: ContextGap, direction: ExpandDirection) {
+  const count = direction === "all" ? gap.count : Math.min(gap.count, CONTEXT_STEP);
+  const start = direction === "above" ? gap.start + gap.count - count : gap.start;
+  return { start, count };
+}
+
 export interface ReviewHunk {
   line: number;
   splitRow: number;

@@ -6,7 +6,12 @@
     "status": "Hunk {{index}} of {{total}}",
     "previous": "Previous hunk",
     "next": "Next hunk",
-    "expand": "Show {{count}} more lines ({{remaining}} hidden)",
+    "hidden_one": "{{value}} unchanged line hidden",
+    "hidden_other": "{{value}} unchanged lines hidden",
+    "expandAbove": "Expand {{count}} lines above",
+    "expandBelow": "Expand {{count}} lines below",
+    "expandAll_one": "Show {{value}} hidden line",
+    "expandAll_other": "Expand all {{value}} hidden lines",
     "incomplete": "Diff truncated. Review is incomplete."
   },
   "offlineReview": {
