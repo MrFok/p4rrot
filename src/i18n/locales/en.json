@@ -102,6 +102,8 @@
       "merge_tool": "Merge tool",
       "refresh_in_the_background": "Refresh in the background",
       "codeFont": {
+        "pixels": "{{size}}px",
+        "sample": "const sum = (a, b) => a + b;",
         "title": "Code font",
         "family": "Font family",
         "default": "Default monospace",

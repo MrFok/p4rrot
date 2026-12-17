@@ -385,14 +385,14 @@ function CodeFontSettings({ prefs, save }: { prefs: AppPrefs; save: (patch: Part
           void save({ codeFontFamily: value });
         }} />
       <SelectField id="code-font-size" label={t("desktop.settingsDialog.codeFont.size")} value={String(size)}
-        options={Array.from({ length: 8 }, (_, i) => ({ id: String(i + 11), label: `${i + 11}px` }))}
+        options={Array.from({ length: 8 }, (_, i) => ({ id: String(i + 11), label: t("desktop.settingsDialog.codeFont.pixels", { size: i + 11 }) }))}
         onChange={id => { setSize(Number(id)); void save({ codeFontSize: Number(id) }); }} />
     </div>
     {custom && <Input aria-label={t("desktop.settingsDialog.codeFont.name")} maxLength={100} value={family}
       onChange={event => setFamily(event.target.value)}
       onBlur={() => { setFamily(codeFontFamily); void save({ codeFontFamily }); }} />}
     <div className="flex items-center gap-2">
-      <code className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1" style={codeFontStyle({ codeFontFamily, codeFontSize: size })}>{"const sum = (a, b) => a + b;"}</code>
+      <code className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1" style={codeFontStyle({ codeFontFamily, codeFontSize: size })}>{t("desktop.settingsDialog.codeFont.sample")}</code>
       <Button type="button" variant="outline" size="sm" onClick={() => {
         setCustom(false);
         setFamily(defaultPrefs.codeFontFamily);

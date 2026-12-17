@@ -102,6 +102,8 @@
       "merge_tool": "合并工具",
       "refresh_in_the_background": "后台刷新",
       "codeFont": {
+        "pixels": "{{size}}px",
+        "sample": "const sum = (a, b) => a + b;",
         "title": "代码字体",
         "family": "字体系列",
         "default": "默认等宽字体",
