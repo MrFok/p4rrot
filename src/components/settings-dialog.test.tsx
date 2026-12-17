@@ -87,5 +87,5 @@ it("previews, saves and resets code fonts", async () => {
   expect(document.querySelector("code")!.style.fontSize).toBe("18px");
   expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ codeFontFamily: "Consolas", codeFontSize: 18 }));
   await click("Reset");
-  expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ codeFontFamily: "", codeFontSize: 12 }));
+  expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ codeFontFamily: "", codeFontSize: 13 }));
 });

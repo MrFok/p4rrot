@@ -1,3 +1,5 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 @import "../../src/index.css";
 @source ".";
 @source "../../src/components/ui";
@@ -11,6 +13,11 @@
 @source "../../src/components/p4/change-badge.tsx";
 @source "../../src/components/p4/p4-change-dialog.tsx";
 @source "../../src/components/p4/p4-workspace-actions.tsx";
+
+:root {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 
 html, body, #root { height: auto; min-height: 100%; overflow: visible; }
 html { scroll-behavior: smooth; scroll-padding-top: 32px; }

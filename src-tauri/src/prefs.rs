@@ -151,7 +151,7 @@ pub enum LanguagePreference {
 }
 
 fn default_code_font_size() -> u8 {
-    12
+    13
 }
 
 fn code_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
@@ -356,10 +356,16 @@ mod tests {
     #[test]
     fn code_font_preferences() {
         let legacy: AppPrefs = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy.code_font_size, 12);
-        assert_eq!(AppPrefs::default().code_font_size, 12);
+        assert_eq!(legacy.code_font_size, 13);
+        assert_eq!(AppPrefs::default().code_font_size, 13);
         assert!(legacy.code_font_family.is_empty());
-        for (size, expected) in [("-1", 11), ("999", 18), ("13.5", 14), ("null", 12)] {
+        for (size, expected) in [
+            ("-1", 11),
+            ("999", 18),
+            ("13.5", 14),
+            ("12", 12),
+            ("null", 13),
+        ] {
             let json = format!(r#"{{"codeFontFamily":" Fira Code ","codeFontSize":{size}}}"#);
             let prefs: AppPrefs = serde_json::from_str(&json).unwrap();
             let saved = serde_json::to_value(prefs).unwrap();

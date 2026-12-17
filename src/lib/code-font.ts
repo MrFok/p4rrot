@@ -3,7 +3,7 @@ import type { AppPrefs } from "@/types/git";
 
 type CodeFont = Pick<AppPrefs, "codeFontFamily" | "codeFontSize">;
 
-export const CodeFontContext = createContext<CodeFont>({ codeFontFamily: "", codeFontSize: 12 });
+export const CodeFontContext = createContext<CodeFont>({ codeFontFamily: "", codeFontSize: 13 });
 
 export function codeFontStyle({ codeFontFamily, codeFontSize }: CodeFont) {
   const fallback = "var(--font-mono, monospace)";

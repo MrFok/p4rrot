@@ -25,7 +25,7 @@ export const DEFAULT_PANEL_LAYOUTS: PanelLayouts = {
 
 export const defaultPrefs: AppPrefs = {
   codeFontFamily: "",
-  codeFontSize: 12,
+  codeFontSize: 13,
   language: "system",
   httpProxy: { mode: "system", url: "" },
   gitAvatarProvider: "auto",

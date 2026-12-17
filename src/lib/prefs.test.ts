@@ -189,9 +189,9 @@ describe("automatic Perforce resolve preference", () => {
 });
 
 it("normalizes legacy and serialized code font preferences", () => {
-  expect(normalizePrefs({})).toMatchObject({ codeFontFamily: "", codeFontSize: 12 });
-  expect(defaultPrefs).toMatchObject({ codeFontFamily: "", codeFontSize: 12 });
-  for (const [codeFontSize, expected] of [[-1, 11], [999, 18], [13.5, 14], [NaN, 12]]) {
+  expect(normalizePrefs({})).toMatchObject({ codeFontFamily: "", codeFontSize: 13 });
+  expect(defaultPrefs).toMatchObject({ codeFontFamily: "", codeFontSize: 13 });
+  for (const [codeFontSize, expected] of [[-1, 11], [999, 18], [13.5, 14], [12, 12], [NaN, 13]]) {
     const saved = JSON.stringify({ codeFontFamily: " Fira Code ", codeFontSize });
     expect(normalizePrefs(JSON.parse(saved))).toMatchObject({ codeFontFamily: "Fira Code", codeFontSize: expected });
   }

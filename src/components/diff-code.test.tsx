@@ -54,7 +54,7 @@ it("navigates aligned hunks across view switches and continues at file boundarie
   await key(document.body);
   expect(container.textContent).toContain("Hunk 2 of 2");
   await render(false);
-  expect(container.querySelector('[data-slot="scroll-area-viewport"]')?.scrollTop).toBe(34 * 20);
+  expect(container.querySelector('[data-slot="scroll-area-viewport"]')?.scrollTop).toBe(34 * 21);
   await render(true);
   expect(container.textContent).toContain("Hunk 2 of 2");
   await key(document.body);

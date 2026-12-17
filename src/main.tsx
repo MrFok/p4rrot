@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { P4DialogHost } from "@/components/p4/p4-dialog-host";
 import { P4Provider } from "@/state/p4-context";
 import { isPlatformModifier } from "@/lib/shortcuts";
+import "@fontsource-variable/inter";
 import "./index.css";
 import "@/i18n";
 
