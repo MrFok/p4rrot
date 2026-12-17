@@ -47,6 +47,7 @@ pub enum P4Comparison {
         path: String,
         before: String,
         after: String,
+        fingerprint: String,
     },
 }
 
@@ -321,14 +322,22 @@ pub fn compare_files(
             diff: empty_diff(path, true),
         });
     }
-    if base.absent && head.absent {
-        return Ok(P4Comparison::Diff {
-            diff: empty_diff(path, false),
-        });
-    }
     if base.absent || head.absent {
+        let workspace = base.local.is_some() || head.local.is_some();
+        if base.absent && head.absent && !workspace {
+            return Ok(P4Comparison::Diff {
+                diff: empty_diff(path, false),
+            });
+        }
         let side = if base.absent { &head } else { &base };
         let (bytes, truncated) = read_version(connection, side, TEXT_LIMIT)?;
+        if workspace && !truncated {
+            return Ok(if head.absent {
+                workspace_comparison(path, bytes, Vec::new())
+            } else {
+                workspace_comparison(path, Vec::new(), bytes)
+            });
+        }
         return Ok(P4Comparison::Diff {
             diff: content_file_diff(path, &bytes, truncated, false, head.absent),
         });
@@ -350,30 +359,75 @@ pub fn compare_files(
     }
     let (before, before_truncated) = read_version(connection, &base, TEXT_LIMIT)?;
     let (after, after_truncated) = read_version(connection, &head, TEXT_LIMIT)?;
-    if before.contains(&0) || after.contains(&0) {
-        return Ok(P4Comparison::Diff {
-            diff: empty_diff(path, true),
-        });
-    }
     if before_truncated || after_truncated {
         return Err(AppError::msg(
             "Workspace text comparison is limited to 2 MiB per file.",
         ));
     }
-    let before = String::from_utf8(before)
-        .map_err(|_| AppError::msg("Workspace text comparison requires UTF-8 files."))?;
-    let after = String::from_utf8(after)
-        .map_err(|_| AppError::msg("Workspace text comparison requires UTF-8 files."))?;
-    Ok(P4Comparison::Text {
-        path: path.clone(),
+    Ok(workspace_comparison(path, before, after))
+}
+
+fn workspace_comparison(path: &str, before: Vec<u8>, after: Vec<u8>) -> P4Comparison {
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).ok().filter(|s| !s.contains('\0'));
+    let (Some(before), Some(after)) = (text(before), text(after)) else {
+        return P4Comparison::Diff {
+            diff: empty_diff(path, true),
+        };
+    };
+    P4Comparison::Text {
+        path: path.to_owned(),
+        fingerprint: crate::file_tools::preview_fingerprint(before.as_bytes(), after.as_bytes()),
         before,
         after,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_preview_binds_the_external_pair_even_when_one_side_is_missing() {
+        use crate::file_tools::FilePair;
+        for before in [None, Some(b"original\n".to_vec())] {
+            let mut pair = FilePair {
+                path: "//depot/file".into(),
+                before,
+                after: Some(b"edited\r\n".to_vec()),
+                working_path: None,
+            };
+            let result = workspace_comparison(
+                &pair.path,
+                pair.before.clone().unwrap_or_default(),
+                pair.after.clone().unwrap(),
+            );
+            let wire = serde_json::to_value(result).unwrap();
+            let fingerprint = wire["fingerprint"].as_str().unwrap();
+            pair.verify_preview(fingerprint).unwrap();
+            pair.after = Some(b"edited\n".to_vec());
+            assert!(pair.verify_preview(fingerprint).is_err());
+        }
+    }
+
+    #[test]
+    fn one_sided_previews_mark_only_real_missing_newlines() {
+        for deleted in [false, true] {
+            let preview = |bytes: &[u8], truncated| {
+                content_file_diff("//depot/file", bytes, truncated, false, deleted)
+            };
+            let diff = preview(b"x", false);
+            assert_eq!(diff.lines[1].kind, if deleted { "delete" } else { "add" });
+            assert_eq!(diff.lines[2].kind, "meta");
+            assert_eq!(diff.lines[2].old_lineno, None);
+            assert_eq!(diff.lines[2].new_lineno, None);
+            assert_eq!(preview(b"x\n", false).lines.len(), 2);
+            assert_eq!(preview(b"x", true).lines.len(), 2);
+            assert_eq!(preview(b"", false).lines.len(), 1);
+            assert!(preview(b"\xff", false).binary);
+            assert!(preview(b"\0", false).binary);
+        }
+    }
+
     #[test]
     fn revision_selectors_are_explicit_and_reject_command_or_revision_injection() {
         assert_eq!(revision_number("0").unwrap(), 0);

@@ -15,8 +15,8 @@ export function openDiffEditor(source: DiffToolSource, line: number | null) {
     : invoke<void>("open_diff_document", { source, line, externalDiff: false });
 }
 
-export function openExternalDiff(source: DiffToolSource) {
+export function openExternalDiff(source: DiffToolSource, fingerprint?: string) {
   return source.kind === "git"
     ? gitApi.openDifftool(source.repoPath, source.source)
-    : invoke<void>("open_diff_document", { source, line: null, externalDiff: true });
+    : invoke<void>("open_diff_document", { source, line: null, externalDiff: true, fingerprint });
 }

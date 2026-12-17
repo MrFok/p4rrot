@@ -1,8 +1,9 @@
 import { useWorkspaceSelect } from "@/state/workspace-context";
 import { toast } from "sonner";
 import { openExternalDiff } from "@/lib/diff-tools";
+import { errorCode } from "@/lib/native-error";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRightLeftIcon, FileDiffIcon } from "lucide-react";
+import { ArrowRightLeftIcon, FileDiffIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -45,6 +46,7 @@ export function P4CompareRevisions({ path, revisions, initial, loadMore, loading
   const choices = [null, ...revisions];
   const label = (item: P4Revision | null) => item ? "#" + item.rev + " · CL " + item.change : t("p4.workspace");
   const request = useMemo(() => ({ path, base: version(left), head: version(right) }), [path, left, right]);
+  const { diff, failure, retry } = useComparison(request);
 
   function picker(selected: P4Revision | null, other: P4Revision | null, select: (value: P4Revision | null) => void, side: string) {
     return <ChoiceSelect className="min-w-0 flex-1" aria-label={side} value={key(selected)}
@@ -62,34 +64,36 @@ export function P4CompareRevisions({ path, revisions, initial, loadMore, loading
         {picker(left, right, setLeft, t("p4.leftRevision"))}
         <Button variant="ghost" size="icon-sm" aria-label={t("p4.swapSides")} onClick={() => { setLeft(right); setRight(left); }}><ArrowRightLeftIcon /></Button>
         {picker(right, left, setRight, t("p4.rightRevision"))}
-        {connection && <Button size="sm" variant="outline" onClick={() => {
-          void openExternalDiff({ kind: "perforce", connection, source: { kind: "compare", request } })
-            .catch(() => toast.error(t("p4.externalDiffFailed")));
+        {diff?.previewFingerprint && <Button variant="ghost" size="icon-sm" aria-label={t("common.refresh")} title={t("common.refresh")} onClick={retry}><RefreshCwIcon /></Button>}
+        {connection && <Button size="sm" variant="outline" disabled={!diff && !failure} onClick={() => {
+          void openExternalDiff({ kind: "perforce", connection, source: { kind: "compare", request } }, diff?.previewFingerprint)
+            .catch(reason => toast.error(t(errorCode(reason) === "staleReview" ? "common.staleComparison" : "p4.externalDiffFailed")));
         }}><FileDiffIcon />{t(!tool || tool === "p4merge" ? "p4.openP4Merge" : "p4.externalDiff")}</Button>}
         {loadMore && <Button variant="outline" size="sm" disabled={loading} onClick={loadMore}>{t("p4.history.loadMore")}</Button>}
       </div>
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      <Comparison key={JSON.stringify(request)} request={request} captions={[label(left), label(right)]} />
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-md border">
+        {failure ? <div role="alert" className="p-3 text-sm text-destructive">{failure}
+          <Button variant="outline" size="xs" className="ml-2" onClick={retry}>{t("common.retry")}</Button>
+        </div> : <P4Diff diff={diff} loading={!diff} empty={t("p4.noRevisionToShow")} captions={[label(left), label(right)]}
+          fileSource={{ kind: "compare", request }} />}
+      </div>
     </DialogContent>
   </Dialog>;
 }
 
-function Comparison({ request, captions }: { request: P4CompareRequest; captions: [string, string] }) {
-  const { t } = useTranslation();
+function useComparison(request: P4CompareRequest) {
   const { compareFiles } = useP4Pick(["compareFiles"]);
-  const [diff, setDiff] = useState<FileDiff | null>(null);
-  const [error, setError] = useState("");
+  const ignoreWhitespace = useWorkspaceSelect(state => state.prefs.diffIgnoreWhitespace);
   const [attempt, setAttempt] = useState(0);
+  const query = useMemo(() => ({ request, compareFiles, ignoreWhitespace, attempt }), [request, compareFiles, ignoreWhitespace, attempt]);
+  const [result, setResult] = useState<{ query: typeof query; diff: FileDiff | null; failure: string }>();
   useEffect(() => {
     let live = true;
-    void compareFiles(request).then(result => { if (live) setDiff(result); })
-      .catch(reason => { if (live) setError(p4DisplayError(reason)); });
+    void query.compareFiles(query.request).then(diff => { if (live) setResult({ query, diff, failure: "" }); })
+      .catch(reason => { if (live) setResult({ query, diff: null, failure: p4DisplayError(reason) }); });
     return () => { live = false; };
-  }, [compareFiles, request, attempt]);
-  return <div className="relative min-h-0 flex-1 overflow-hidden rounded-md border">
-    {error ? <div role="alert" className="p-3 text-sm text-destructive">{error}
-      <Button variant="outline" size="xs" className="ml-2" onClick={() => { setError(""); setAttempt(value => value + 1); }}>{t("common.retry")}</Button>
-    </div> : <P4Diff diff={diff} loading={!diff} empty={t("p4.noRevisionToShow")} captions={captions}
-      fileSource={{ kind: "compare", request }} />}
-  </div>;
+  }, [query]);
+  const current = result?.query === query ? result : undefined;
+  return { diff: current?.diff ?? null, failure: current?.failure, retry: () => setAttempt(value => value + 1) };
 }

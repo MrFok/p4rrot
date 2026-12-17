@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { toast } from "sonner";
 import { setLanguagePreference, t, useTranslation } from "@/i18n";
 import { CircleAlertIcon } from "lucide-react";
 import { AppHeader } from "@/components/app-header";
@@ -16,6 +18,16 @@ const P4Workspace = lazy(() => import("@/components/p4/p4-workspace").then((modu
 export default function App() {
   const { prefs } = useWorkspacePick(["prefs"]);
   useEffect(() => { setLanguagePreference(prefs.language); }, [prefs.language]);
+  useEffect(() => {
+    let active = true;
+    const subscription = listen<{ message: string }>("tool-error", ({ payload }) => {
+      if (active) toast.error(payload.message);
+    });
+    return () => {
+      active = false;
+      void subscription.then(unlisten => unlisten());
+    };
+  }, []);
   const { activeTabId, loading } = useWorkspacePick(["activeTabId", "loading"]);
 
   return (

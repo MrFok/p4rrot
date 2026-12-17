@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,30 @@ pub struct FilePair {
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub working_path: Option<PathBuf>,
+}
+
+pub fn preview_fingerprint(before: &[u8], after: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    for bytes in [before, after] {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    }
+    format!("{:x}", hash.finalize())
+}
+
+impl FilePair {
+    pub fn verify_preview(&self, expected: &str) -> AppResult<()> {
+        let actual = preview_fingerprint(
+            self.before.as_deref().unwrap_or_default(),
+            self.after.as_deref().unwrap_or_default(),
+        );
+        if actual != expected {
+            return Err(AppError::StaleReview(
+                "The files changed. Refresh the comparison before opening the external diff tool.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -159,6 +184,30 @@ pub fn open_editor(path: &Path, line: Option<u32>, editor: &str) -> AppResult<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_diff_checks_the_ordered_bytes_including_line_endings_and_side_boundaries() {
+        let mut pair = FilePair {
+            path: "example.txt".into(),
+            before: Some(b"old".to_vec()),
+            after: Some(b"new\r\n".to_vec()),
+            working_path: None,
+        };
+        let preview = preview_fingerprint(b"old", b"new\r\n");
+        pair.verify_preview(&preview).unwrap();
+        assert!(pair
+            .verify_preview(&preview_fingerprint(b"oldn", b"ew\r\n"))
+            .is_err());
+        pair.after = Some(b"new\n".to_vec());
+        let error = pair.verify_preview(&preview).unwrap_err();
+        assert!(error.to_string().contains("Refresh the comparison"));
+        assert_eq!(serde_json::to_value(error).unwrap()["code"], "staleReview");
+        pair.after = Some(b"new\r\n".to_vec());
+        std::mem::swap(&mut pair.before, &mut pair.after);
+        assert!(pair.verify_preview(&preview).is_err());
+        pair.verify_preview(&preview_fingerprint(b"new\r\n", b"old"))
+            .unwrap();
+    }
 
     #[test]
     fn revision_copies_keep_the_extension_and_are_removed_with_the_owner() {

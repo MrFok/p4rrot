@@ -385,14 +385,17 @@ pub fn parse_describe_diffs(text: &str) -> Vec<FileDiff> {
 pub fn parse_single_diff(text: &str, path: &str) -> FileDiff {
     let sections = split_sections(text);
     if let Some(section) = sections.iter().find(|section| section.path.is_some()) {
-        let file = section.path.clone().unwrap_or_else(|| path.to_string());
-        return diff_from_section(&file, section.binary, &section.body);
+        let file = section.path.as_deref().unwrap_or(path);
+        let mut diff = diff_from_section(file, section.binary, &section.body);
+        diff.old_path = section.old_path.clone();
+        return diff;
     }
     diff_from_section(path, false, text)
 }
 
 struct DiffSection {
     path: Option<String>,
+    old_path: Option<String>,
     binary: bool,
     body: String,
 }
@@ -401,18 +404,20 @@ fn split_sections(text: &str) -> Vec<DiffSection> {
     let mut sections = Vec::new();
     let mut current = DiffSection {
         path: None,
+        old_path: None,
         binary: false,
         body: String::new(),
     };
     for raw in text.split('\n') {
         let line = raw.trim_end_matches('\r');
-        if let Some((path, binary)) = header_path(line) {
+        if let Some((path, old_path)) = header_paths(line) {
             if current.path.is_some() || !current.body.trim().is_empty() {
                 sections.push(current);
             }
             current = DiffSection {
-                path: Some(path),
-                binary,
+                path: Some(path.to_owned()),
+                old_path: old_path.map(str::to_owned),
+                binary: header_type_is_binary(line),
                 body: String::new(),
             };
             continue;
@@ -426,22 +431,25 @@ fn split_sections(text: &str) -> Vec<DiffSection> {
     sections
 }
 
-fn header_path(line: &str) -> Option<(String, bool)> {
+fn header_paths(line: &str) -> Option<(&str, Option<&str>)> {
     let rest = line.strip_prefix("==== ")?.trim();
     let rest = rest.trim_end_matches("====").trim();
-    let binary = header_type_is_binary(rest);
-    let path = rest
-        .split(" - ")
-        .next()
-        .unwrap_or(rest)
-        .split('#')
-        .next()
-        .unwrap_or(rest)
-        .trim();
-    if path.is_empty() || !path.starts_with("//") {
+    if !rest.starts_with("//") {
         return None;
     }
-    Some((path.to_string(), binary))
+    let (left, suffix) = rest.split_once('#').unwrap_or((rest, ""));
+    let right = suffix.split_once(" (").and_then(|(revision, typed)| {
+        if revision.is_empty() || !revision.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let (_, other) = typed.split_once(") - ")?;
+        let (path, _) = other.split_once('#')?;
+        path.starts_with("//").then_some(path)
+    });
+    match right {
+        Some(path) if path != left => Some((path, Some(left))),
+        _ => Some((left, None)),
+    }
 }
 
 fn diff_from_section(path: &str, binary: bool, body: &str) -> FileDiff {
@@ -814,6 +822,29 @@ error: something failed for //depot/main/Other.ini#1
         let root = Path::new(r"C:\work\client");
         assert!(path_is_within(root, Path::new(r"c:\WORK\client")));
         assert_eq!(path_depth(root, Path::new(r"D:\work\client")), None);
+    }
+
+    #[test]
+    fn diff2_preserves_depot_names_and_labels_the_destination() {
+        let same = parse_single_diff(
+            "==== //depot/a - b.txt#1 (text) - //depot/a - b.txt#2 (text) ==== content\n",
+            "fallback",
+        );
+        assert_eq!(same.path, "//depot/a - b.txt");
+        assert_eq!(same.old_path, None);
+        let renamed = parse_single_diff(
+            "==== //depot/old.txt#1 (text) - //depot/new.txt#1 (text) ==== content\n@@ -1 +1 @@\n-old\n+new\n",
+            "fallback",
+        );
+        assert_eq!(renamed.path, "//depot/new.txt");
+        assert_eq!(renamed.old_path.as_deref(), Some("//depot/old.txt"));
+        assert_eq!(renamed.lines[2].content, "new");
+        let local = parse_single_diff(
+            "==== //depot/a - b.txt#2 - C:/work/a - b.txt ====\n",
+            "fallback",
+        );
+        assert_eq!(local.path, "//depot/a - b.txt");
+        assert_eq!(local.old_path, None);
     }
 
     #[test]

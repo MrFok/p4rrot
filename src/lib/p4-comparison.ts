@@ -1,7 +1,7 @@
 import { structuredPatch } from "diff";
 import type { FileDiff } from "@/types/diff";
 
-export type P4Comparison = { kind: "diff"; diff: FileDiff } | { kind: "text"; path: string; before: string; after: string };
+export type P4Comparison = { kind: "diff"; diff: FileDiff } | { kind: "text"; path: string; before: string; after: string; fingerprint?: string };
 
 /** Workspace comparisons also work when the base revision used an older depot name. */
 export function p4ComparisonDiff(result: P4Comparison, ignoreWhitespace = false): FileDiff {
@@ -24,5 +24,5 @@ export function p4ComparisonDiff(result: P4Comparison, ignoreWhitespace = false)
       lines.push({ kind, content: line.slice(1), oldLineno: kind === "add" ? null : oldLine++, newLineno: kind === "delete" ? null : newLine++ });
     }
   }
-  return { path: result.path, oldPath: null, binary: false, truncated, lines };
+  return { path: result.path, oldPath: null, binary: false, truncated, lines, previewFingerprint: result.fingerprint };
 }
