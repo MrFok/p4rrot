@@ -55,6 +55,21 @@ it("offers Perforce settings without Git setup", async () => {
   expect([...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent)).toEqual(["Built-in"]);
 });
 
+it("saves the Perforce file tree order without changing sidebar order", async () => {
+  actions.update.mockImplementation(async value => value);
+  await render("perforce");
+  await act(async () => resolve(data()));
+  const picker = document.getElementById("p4-tree-order")!;
+  expect(picker.textContent).toBe("Depot first");
+  await act(async () => picker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Workspace first")!;
+  await act(async () => option.click());
+  expect(actions.update).toHaveBeenCalledWith(expect.objectContaining({
+    p4TreeOrder: "workspaceFirst",
+    p4SidebarOrder: prefs.p4SidebarOrder,
+  }));
+});
+
 it("saves the selected Perforce executable", async () => {
   const loaded = data();
   loaded.prefs = { ...prefs, extraGitPaths: ["/custom/git"], extraP4Paths: ["/custom/p4"] };

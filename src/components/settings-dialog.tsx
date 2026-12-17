@@ -169,6 +169,19 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                 <AvatarSettings ready={loaded} vcs="perforce" provider={prefs.p4AvatarProvider} onSave={async p4AvatarProvider => {
                   if (!await persistPrefs({p4AvatarProvider})) throw new Error("Could not save the avatar provider.");
                 }} />
+                <FieldGroup title={t("p4.fileTree")}>
+                  <SelectField<AppPrefs["p4TreeOrder"]>
+                    id="p4-tree-order"
+                    ready={loaded}
+                    label={t("p4.treeOrder")}
+                    value={prefs.p4TreeOrder}
+                    options={[
+                      { id: "depotFirst", label: t("p4.depotFirst") },
+                      { id: "workspaceFirst", label: t("p4.workspaceFirst") },
+                    ]}
+                    onChange={(p4TreeOrder) => { void persistPrefs({ p4TreeOrder }); }}
+                  />
+                </FieldGroup>
                 <FieldGroup title={t("p4.manual.externalSetting")} hint={t("p4.manual.externalHint")}>
                   <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-diff-tool" label={t("desktop.settingsDialog.diff_tool")} value={prefs.p4DiffTool} tools={guiTools} ready={guiToolsReady} onChange={(p4DiffTool) => { void persistPrefs({ p4DiffTool }); }} />
                   <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-merge-tool" label={t("desktop.settingsDialog.merge_tool")} value={prefs.p4MergeTool} tools={guiTools} ready={guiToolsReady} onChange={(p4MergeTool) => { void persistPrefs({ p4MergeTool }); }} />

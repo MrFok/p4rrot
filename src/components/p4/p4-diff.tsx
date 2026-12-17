@@ -4,32 +4,19 @@ import { PathLabel } from "@/components/path-label";
 import { useMemo, useState } from "react";
 import { useP4Pick } from "@/state/p4-context";
 import type { TextPair, DiffToolSource } from "@/lib/diff-tools";
-import { t, useTranslation } from "@/i18n";
+import { useTranslation } from "@/i18n";
 import { DiffCode } from "@/components/diff-code";
 import { isChange } from "@/lib/diff-select";
 import { DiffSearchBar, DiffSearchScope } from "@/components/diff-search";
 import { P4ImageDiff } from "@/components/p4/p4-image-diff";
 import { isImagePath } from "@/components/image-diff";
 import type { P4FileSource, P4OpenedDiff } from "@/types/p4";
-import { toast } from "sonner";
+import { PreviewPath } from "./p4-preview-controls";
 import { DiffSkeleton } from "@/components/skeletons";
 import { cn } from "@/lib/utils";
 import { useWorkspaceSelect } from "@/state/workspace-context";
 import { p4ComparisonDiff } from "@/lib/p4-comparison";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
-
-async function copyPath(value: string) {
-  if (!value) {
-    toast.error(t("p4.nothingToCopy"));
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(value);
-    toast.success(t("p4.copiedPath"));
-  } catch {
-    toast.error(t("p4.couldNotCopy"));
-  }
-}
 
 export function P4Diff({
   diff: preview,
@@ -82,6 +69,7 @@ export function P4Diff({
   const compare = fileSource?.kind === "compare";
   const sideBySide = compare ? comparisonSplit : prefs.diffSplit;
   const image = Boolean(fileSource && diff && isImagePath(diff.path));
+  const previewPath = fileSource?.kind === "opened" || fileSource?.kind === "shelf" ? fileSource.path : diff?.path;
   const frame = chrome ? "absolute inset-0" : "min-h-0 flex-1";
   if (readError && !loading) {
     return (
@@ -109,13 +97,7 @@ export function P4Diff({
     <DiffSearchScope lines={diff.lines.map(line => line.kind === "hunk" ? "" : line.content.replace(/\r/g, ""))} enabled={!loading && !error && !diff.binary && !image} className={frame}>
       {chrome ? (
         <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
-          <button
-            type="button"
-            className="min-w-0 text-left font-mono text-sm hover:underline"
-            onClick={() => void copyPath(diff.path)}
-          >
-            {diff.path ? <PathLabel path={diff.path} /> : t("p4.diff")}
-          </button>
+          {previewPath ? <PreviewPath path={previewPath} /> : <span className="text-sm">{t("p4.diff")}</span>}
           <DiffToolbar compact={compact} onCompact={setCompact} allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} split={sideBySide} />
         </div>
       ) : <div className="flex h-8 shrink-0 items-center justify-end border-b px-2"><DiffToolbar compact={compact} onCompact={setCompact} allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} split={sideBySide} /></div>}

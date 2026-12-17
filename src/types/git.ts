@@ -323,6 +323,7 @@ export interface AppPrefs {
   editorId: string;
   sidebarOrder: string[];
   p4SidebarOrder: string[];
+  p4TreeOrder: "depotFirst" | "workspaceFirst";
   panelLayouts: PanelLayouts;
   pullRebase: boolean;
   /** Group changed files by folder instead of listing them flat. */

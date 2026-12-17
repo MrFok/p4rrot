@@ -66,6 +66,8 @@ pub struct AppPrefs {
     #[serde(default = "default_p4_sidebar_order")]
     pub p4_sidebar_order: Vec<String>,
     #[serde(default)]
+    pub p4_tree_order: P4TreeOrder,
+    #[serde(default)]
     pub panel_layouts: PanelLayouts,
     #[serde(default)]
     pub pull_rebase: bool,
@@ -137,6 +139,15 @@ pub enum GitAvatarProvider {
 pub enum P4AvatarProvider {
     #[default]
     Builtin,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum P4TreeOrder {
+    WorkspaceFirst,
+    #[default]
+    #[serde(other)]
+    DepotFirst,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -221,6 +232,7 @@ impl Default for AppPrefs {
             editor_id: default_editor_id(),
             sidebar_order: default_sidebar_order(),
             p4_sidebar_order: default_p4_sidebar_order(),
+            p4_tree_order: P4TreeOrder::default(),
             panel_layouts: PanelLayouts::default(),
             pull_rebase: false,
             changes_tree: false,
@@ -282,6 +294,17 @@ pub fn save_prefs(app: &AppHandle, mut prefs: AppPrefs) -> AppResult<AppPrefs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_order_defaults_to_depot_and_round_trips_workspace_first() {
+        let mut prefs: AppPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.p4_tree_order, P4TreeOrder::DepotFirst);
+        prefs.p4_tree_order = P4TreeOrder::WorkspaceFirst;
+        let wire = serde_json::to_value(prefs).unwrap();
+        assert_eq!(wire["p4TreeOrder"], "workspaceFirst");
+        let restored: AppPrefs = serde_json::from_value(wire).unwrap();
+        assert_eq!(restored.p4_tree_order, P4TreeOrder::WorkspaceFirst);
+    }
 
     #[test]
     fn sidebar_orders_are_saved_independently_and_missing_perforce_order_uses_defaults() {

@@ -22,7 +22,11 @@ vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingE
 vi.mock("@/components/p4/p4-diff", () => ({P4Diff:({loading,error,onRetry}:{loading:boolean;error?:string;onRetry?:()=>void}) =>
   loading ? <div>Reading diff</div> : error ? <button onClick={onRetry}>{error}</button> : <div>Diff</div>}));
 vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}));
-vi.mock("@/components/ui/resizable", () => ({ResizablePanelGroup:({children}:{children:ReactNode}) => <div>{children}</div>,ResizablePanel:({children}:{children:ReactNode}) => <div>{children}</div>,ResizableHandle:() => null}));
+vi.mock("@/components/ui/resizable", () => ({
+  ResizablePanelGroup: ({children}: {children: ReactNode}) => <div>{children}</div>,
+  ResizablePanel: ({children, id, hidden}: {children: ReactNode; id: string; hidden?: boolean}) => <div id={id} hidden={hidden}>{children}</div>,
+  ResizableHandle: () => null,
+}));
 vi.mock("@/components/p4/p4-filter-menu", () => ({withCurrent:(options:string[],current:string) => [...new Set([...options,current])],P4FilterMenu:({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}><option value="">All</option><option value="alice">alice</option><option value="main">main</option></select>}));
 vi.mock("@/components/p4/p4-change-select", () => ({P4ChangeSelect:({value,onChange,disabled}:{value:string;onChange:(value:string)=>void;disabled:boolean}) => <select aria-label="Pending changelist" value={value} disabled={disabled} onChange={event => onChange(event.target.value)}><option value="default">default</option><option value="121">121</option></select>}));
 
@@ -142,6 +146,21 @@ it("renders team shelf authors without a Git workspace", async () => {
   await render();
   const row = [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Improve settings"));
   expect(row?.textContent).toContain(shelf.user);
+});
+
+it("hides and restores the pending diff without changing the shelf selection", async () => {
+  await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
+  await click("app.ts");
+  const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Hide diff"]')!;
+  const diff = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+  await act(async () => toggle.click());
+  expect(diff.hidden).toBe(true);
+  expect(toggle.getAttribute("aria-label")).toBe("Show diff");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => toggle.click());
+  expect(diff.hidden).toBe(false);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(calls.selectFile).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", true, "120");
 });
 
 it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {
