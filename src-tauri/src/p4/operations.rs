@@ -379,7 +379,7 @@ fn target_facts(
     }
 }
 
-fn missing_depot_file(message: &str) -> bool {
+pub(super) fn missing_depot_file(message: &str) -> bool {
     let records = parse_ztag(message);
     if !records.is_empty() {
         return records.iter().all(|record| {

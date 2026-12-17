@@ -1,6 +1,8 @@
 import { CopyIcon, ExternalLinkIcon, FolderOpenIcon, FileDiffIcon, HistoryIcon } from "lucide-react";
 import { toast } from "sonner";
-import { ContextMenuItem } from "@/components/ui/context-menu";
+import type { ReactElement } from "react";
+import { ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/i18n";
 import { p4Api } from "@/lib/p4";
 import { gitApi } from "@/lib/git";
@@ -8,6 +10,22 @@ import { openExternalDiff } from "@/lib/diff-tools";
 import { showTree } from "@/lib/p4-navigation";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4FileSource } from "@/types/p4";
+
+export function HistoryRowTrigger({ description, path, children }: {
+  description: string;
+  path?: string;
+  children: ReactElement;
+}) {
+  const { t } = useTranslation();
+  return <HoverTip className="max-w-lg" label={
+    <span className="max-h-[50vh] min-w-0 overflow-auto leading-relaxed whitespace-pre-wrap wrap-anywhere">
+      {description.trim() || t("p4.noDescription")}
+      {path && <span className="mt-1 block font-mono text-[11px] opacity-80">{path}</span>}
+    </span>
+  }>
+    <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+  </HoverTip>;
+}
 
 export function CopyItem({ value, label }: { value: string; label: string }) {
   const { t } = useTranslation();
@@ -34,7 +52,7 @@ export function ChangeItems({ id, description, submitted = true }: { id: string;
   </>;
 }
 
-export function FileItems({ path, source }: { path: string; source?: P4FileSource }) {
+export function FileItems({ path, source, onHistory }: { path: string; source?: P4FileSource; onHistory?: () => void }) {
   const { t } = useTranslation();
   const { connection } = useP4Pick(["connection"]);
   async function openWorkspaceFile(reveal: boolean) {
@@ -49,7 +67,10 @@ export function FileItems({ path, source }: { path: string; source?: P4FileSourc
     }
   }
   return <>
-    <ContextMenuItem onSelect={() => showTree(path.startsWith("//") ? "depot" : "workspace", path)}>
+    <ContextMenuItem onSelect={() => {
+      onHistory?.();
+      showTree(path.startsWith("//") ? "depot" : "workspace", path);
+    }}>
       <HistoryIcon />{t("p4.fileHistoryAction")}
     </ContextMenuItem>
     {connection && source && <ContextMenuItem onSelect={() => {

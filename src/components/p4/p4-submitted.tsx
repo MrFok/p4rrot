@@ -1,6 +1,6 @@
 import { useHistoryCache } from "./p4-tree-cache";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
-import { ChangeItems } from "./p4-menu-items";
+import { ChangeItems, HistoryRowTrigger } from "./p4-menu-items";
 import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
@@ -17,7 +17,6 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
-  ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -355,7 +354,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                   const active = change.id === p4.selectedSubmitted;
                   return (
                     <ContextMenu key={change.id}>
-                      <ContextMenuTrigger asChild>
+                      <HistoryRowTrigger description={change.description}>
                         <button
                           type="button"
                           className={cn(
@@ -372,7 +371,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                           <AuthorName vcs="perforce" name={change.user} />
                           <ExactTime time={change.time} />
                         </button>
-                      </ContextMenuTrigger>
+                      </HistoryRowTrigger>
                       <ContextMenuContent className="min-w-44">
                         <ChangeItems id={change.id} description={change.description} />
                         <ContextMenuItem disabled={p4.busy} onSelect={() => {

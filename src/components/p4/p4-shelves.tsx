@@ -1,5 +1,6 @@
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { ChangeItems, FileItems } from "./p4-menu-items";
+import { useHistoryCache } from "./p4-tree-cache";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { RestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName, ShelfFilePath } from "./p4-path-labels";
@@ -36,11 +37,13 @@ function ShelfBrowser() {
   const { connection, listShelves, listUsers, listClients, shelfDetail, shelfDiff } = useP4();
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [restoring, setRestoring] = useState(false);
-  const [user, setUser] = useState("");
-  const [client, setClient] = useState("");
+  const cache = useHistoryCache()?.shelves;
+  const [saved] = useState(() => connection ? cache?.get(connection) : undefined);
+  const [user, setUser] = useState(saved?.user ?? "");
+  const [client, setClient] = useState(saved?.client ?? "");
   const [users, setUsers] = useState<string[]>([]);
   const [clients, setClients] = useState<string[]>([]);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(saved?.query ?? "");
   const [page, setPage] = useState<P4ChangePage | null>(null);
   const [detail, setDetail] = useState<P4Changelist | null>(null);
   const [file, setFile] = useState<string | null>(null);
@@ -72,19 +75,14 @@ function ShelfBrowser() {
       if (mounted.current && token === generation.current) {
         filter.current = { user: owner, client: workspace };
         setPage(old => before && old ? { ...next, changes: [...old.changes, ...next.changes.filter(item => !old.changes.some(previous => item.id === previous.id))] } : next);
+        return next;
       }
     } catch (caught) { if (mounted.current && token === generation.current) setError(p4DisplayError(caught)); }
     finally { if (mounted.current && token === generation.current) setLoading(false); }
   }, [listShelves]);
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => {
-    let live = true;
-    void Promise.resolve().then(() => { if (live) void load(user, client, null); });
-    return () => { live = false; invalidateRequests(); };
-  }, [load, user, client, invalidateRequests]);
-
-  async function select(id: string, direct = false) {
+  const select = useCallback(async (id: string, direct = false, preferred?: string) => {
     const token = ++detailGeneration.current;
     refreshDiff(value => value + 1);
     if (direct) { ++generation.current; setLoading(false); }
@@ -92,11 +90,29 @@ function ShelfBrowser() {
     try {
       const next = await shelfDetail(id);
       if (!mounted.current || token !== detailGeneration.current) return;
-      setDetail(next); setFile(next.files[0]?.depotPath ?? null);
-      if (direct) setPage(old => ({ changes: [next, ...(old?.changes.filter(entry => entry.id !== next.id) ?? [])], hasMore: old?.hasMore ?? false, scannedThrough: old?.scannedThrough ?? null }));
+      setDetail(next);
+      setFile(next.files.find(entry => entry.depotPath === preferred)?.depotPath ?? next.files[0]?.depotPath ?? null);
+      if (direct || preferred) setPage(old => {
+        if (preferred && old?.changes.some(entry => entry.id === next.id)) return old;
+        return { changes: [next, ...(old?.changes.filter(entry => entry.id !== next.id) ?? [])], hasMore: old?.hasMore ?? false, scannedThrough: old?.scannedThrough ?? null };
+      });
     } catch (caught) { if (mounted.current && token === detailGeneration.current) setError(p4DisplayError(caught)); }
     finally { if (mounted.current && token === detailGeneration.current) setDetailLoading(false); }
-  }
+  }, [shelfDetail]);
+
+  useEffect(() => {
+    let live = true;
+    void Promise.resolve().then(async () => {
+      if (!live) return;
+      const restore = connection && cache?.get(connection);
+      if (connection) cache?.delete(connection);
+      const request = load(user, client, null);
+      const token = detailGeneration.current;
+      const result = await request;
+      if (result && restore && live && token === detailGeneration.current) void select(restore.id, false, restore.file);
+    });
+    return () => { live = false; invalidateRequests(); };
+  }, [cache, connection, load, user, client, invalidateRequests, select]);
 
   useEffect(() => {
     if (!detailId || !file) return;
@@ -187,7 +203,8 @@ function ShelfBrowser() {
                     <FileStatusIcon status={p4ActionStatus(entry.action)} />
                     <ShelfFilePath path={entry.depotPath} directory={directory} />
                   </button></ContextMenuTrigger><ContextMenuContent>
-                    <FileItems path={entry.depotPath} source={{ kind: "shelf", path: entry.depotPath, changeId: detail.id }} />
+                    <FileItems path={entry.depotPath} source={{ kind: "shelf", path: entry.depotPath, changeId: detail.id }}
+                      onHistory={() => { if (connection) cache?.set(connection, { user, client, query, id: detail.id, file: entry.depotPath }); }} />
                   </ContextMenuContent></ContextMenu>)}
                 </div>
               </div>

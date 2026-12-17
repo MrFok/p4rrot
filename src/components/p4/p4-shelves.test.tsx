@@ -10,6 +10,7 @@ import { P4Pending } from "./p4-pending";
 import { PendingRestoreShelfDialog, RestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
+import { onShowTree } from "@/lib/p4-navigation";
 import type { P4Changelist } from "@/types/p4";
 
 const calls = vi.hoisted(() => ({revisionDiff:vi.fn(),listShelves:vi.fn(),shelfDetail:vi.fn(),shelfDiff:vi.fn(),listUsers:vi.fn(),listClients:vi.fn(),previewUnshelve:vi.fn(),restoreShelf:vi.fn(),placeFiles:vi.fn(),selectFile:vi.fn(),setView:vi.fn(),closed:vi.fn()}));
@@ -161,6 +162,32 @@ it("hides and restores the pending diff without changing the shelf selection", a
   expect(diff.hidden).toBe(false);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(calls.selectFile).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", true, "120");
+});
+
+it("returns from File history to the filtered team shelf and the right-clicked file", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
+  const visit = (visible: boolean) => act(async () => root.render(
+    <TooltipProvider><P4TreeCacheProvider>{visible && <P4Shelves />}</P4TreeCacheProvider></TooltipProvider>
+  ));
+  const open = vi.fn();
+  const stop = onShowTree(open);
+  try {
+    await visit(true);
+    await field('select[aria-label="User"]', "alice", true);
+    await field("input", "Improve");
+    await act(async () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+    const path = shelf.files[1].depotPath;
+    const target = container.querySelector<HTMLButtonElement>(`button[aria-label="${path}"]`)!;
+    await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })); });
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => node.textContent === "File history")!;
+    await act(async () => item.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith({ mode: "depot", historyPath: path });
+    await visit(false);
+    await visit(true);
+    expect(container.querySelector("input")?.value).toBe("Improve");
+    expect(calls.listShelves).toHaveBeenLastCalledWith("alice", "", null);
+    expect(calls.shelfDiff).toHaveBeenLastCalledWith(path, shelf.id);
+  } finally { stop(); vi.unstubAllGlobals(); }
 });
 
 it("places a shelf selection at its drop target once and ignores cancelled drags", async () => {

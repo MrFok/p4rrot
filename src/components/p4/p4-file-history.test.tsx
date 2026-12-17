@@ -22,7 +22,7 @@ vi.mock("@/state/workspace-context", () => ({
 }));
 let connection = { client: "work" };
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ ...calls, connection }) }));
-vi.mock("@/components/p4/p4-diff", () => ({ P4Diff: ({ diff, fileSource }: { diff: FileDiff | null; fileSource?: { path: string; revision: string } }) => <div data-diff-source={JSON.stringify(fileSource)}>{diff?.path}</div> }));
+vi.mock("@/components/p4/p4-diff", () => ({ P4Diff: ({ diff, fileSource, empty, loading }: { diff: FileDiff | null; fileSource?: { path: string; revision: string }; empty: string; loading: boolean }) => <div data-diff-source={JSON.stringify(fileSource)}>{loading ? null : diff?.path ?? empty}</div> }));
 vi.mock("@/components/p4/p4-get-revision-dialog", () => ({ P4GetRevisionDialog: () => null }));
 const resized = { "p4-file-history": 39, "p4-file-detail": 61 };
 vi.mock("@/components/ui/resizable", () => ({
@@ -51,6 +51,54 @@ beforeEach(() => {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+
+it("describes the unselected revision and changelist on focus and hover without loading its details", async () => {
+  const description = "Update layout\n\n  Preserve spacing and fix overflow";
+  calls.filelog.mockResolvedValue({ revisions: [revision("3"), { ...revision("2", "101"), description }], next: null });
+  await render();
+  const row = container.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')!;
+  const tooltip = () => document.querySelector('[role="tooltip"]');
+  await act(async () => row.focus());
+  expect(tooltip()?.textContent).toContain(description);
+  expect(row.getAttribute("aria-describedby")).toBe(tooltip()?.id);
+  await act(async () => row.blur());
+  vi.useFakeTimers();
+  try {
+    for (const label of ["#2", "#101"]) {
+      const target = [...row.querySelectorAll("span")].find(span => span.textContent === label)!;
+      await act(async () => { target.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true })); });
+      await act(async () => vi.advanceTimersByTimeAsync(650));
+      expect(tooltip()?.textContent, label).toContain(description);
+      await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      await act(async () => { row.dispatchEvent(new PointerEvent("pointerout", { bubbles: true })); });
+    }
+  } finally { vi.useRealTimers(); }
+  expect(calls.describeSubmitted).toHaveBeenCalledExactlyOnceWith("3");
+});
+
+it("distinguishes a failed history read, no submitted revisions and an empty revision diff", async () => {
+  calls.filelog.mockRejectedValueOnce(new Error("Access denied")).mockResolvedValueOnce({ revisions: [], next: null });
+  await render();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Access denied");
+  expect(container.textContent).not.toContain("No revision");
+  await act(async () => button("Retry").click());
+  expect(container.textContent).toContain("No submitted revisions");
+  expect(calls.revisionDiff).not.toHaveBeenCalled();
+  await act(async () => root.render(null));
+  calls.revisionDiff.mockResolvedValue(null);
+  await render();
+  expect(container.textContent).toContain("No text differences");
+});
+
+it("discards an earlier filelog after the requested path changes", async () => {
+  let finish!: (value: unknown) => void;
+  calls.filelog.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const visit = (path: string) => act(async () => root.render(<TooltipProvider><P4FileHistory path={path} /></TooltipProvider>));
+  await visit("//depot/old.ts");
+  await visit("//depot/app.ts");
+  await act(async () => finish({ revisions: [revision("9", "19", "//depot/old.ts")], next: null }));
+  expect(calls.revisionDiff).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", "3");
+});
 
 it("saves a File History resize and restores it on remount", async () => {
   await render();
