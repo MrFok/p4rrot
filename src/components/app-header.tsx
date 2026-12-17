@@ -1,6 +1,7 @@
 import { useWorkspaceActions } from "@/state/use-workspace-actions";
 import { useWorkspacePick } from "@/state/workspace-context";
-import { SearchIcon } from "lucide-react";
+import { toast } from "sonner";
+import { diagnosticsApi } from "@/lib/diagnostics";
 import { t, useTranslation } from "@/i18n";
 import {
   useEffect,
@@ -16,7 +17,8 @@ import {
   CodeXmlIcon,
   FolderOpenIcon,
   PlusIcon,
-  SquareTerminalIcon,
+  ScrollTextIcon,
+  SearchIcon,
   XIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -39,7 +41,7 @@ import type { AppTab } from "@/state/session";
 
 export function AppHeader() {
   useTranslation();
-  const { tabs, activeTab, activeTabId, setActiveTab, closeTab, reorderTabs, openWelcomeTab, openInEditor, openTerminal, revealRepo } = useWorkspaceActions();
+  const { tabs, activeTab, activeTabId, setActiveTab, closeTab, reorderTabs, openWelcomeTab, openInEditor, revealRepo } = useWorkspaceActions();
   const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
   const repoOpen = activeTab.kind === "repo";
   return (
@@ -78,11 +80,13 @@ export function AppHeader() {
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={t("desktop.appHeader.open_terminal")} onClick={() => void openTerminal()}>
-                <SquareTerminalIcon />
+              <Button variant="ghost" size="icon-sm" aria-label={t("desktop.appHeader.open_logs")} onClick={() => {
+                void diagnosticsApi.openDirectory().catch(() => toast.error(t("desktop.diagnosticsSettings.could_not_open_the_diagnostics_folder_try_again")));
+              }}>
+                <ScrollTextIcon />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{t("desktop.appHeader.open_terminal")}</TooltipContent>
+            <TooltipContent>{t("desktop.appHeader.open_logs")}</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>

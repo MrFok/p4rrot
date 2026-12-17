@@ -192,6 +192,7 @@
       "create_a_commit_first": "请先创建一次提交",
       "new_branch": "新建分支",
       "open_in_editor": "在编辑器中打开",
+      "open_logs": "打开日志文件夹",
       "open_terminal": "打开终端",
       "open_repository_folder": "打开仓库文件夹",
       "welcome": "欢迎",
