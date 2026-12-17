@@ -15,6 +15,7 @@ pub use integration::{
     apply_integration, preview_integration, P4IntegrationPreview, P4IntegrationRequest,
 };
 pub use jobs::{change_jobs, search_jobs, P4ChangeJobs, P4JobEdit, P4JobPage};
+pub use jobs::{job_changes, job_detail, JobDetail};
 mod offline;
 pub use offline::{offline_edit, offline_list};
 mod operations;
@@ -180,6 +181,7 @@ fn isolated_perforce_workspace() {
         "edited while offline"
     );
     check_partial_reconcile(&connection);
+    jobs::isolated::check_jobs(&connection);
 }
 
 #[cfg(test)]

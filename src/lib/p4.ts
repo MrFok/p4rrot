@@ -19,6 +19,7 @@ import type {
   P4ChangePage,
   P4ChangeJobs,
   P4JobEdit,
+  P4JobDetail,
   P4JobPage,
   P4Changelist,
   P4CheckedConnection,
@@ -181,6 +182,10 @@ export const p4Api = {
     call<P4Connection>("p4_save_workspace", { connection, edit, fingerprint }),
   changeJobs: (connection: P4Connection, changeId: string) =>
     call<P4ChangeJobs>("p4_change_jobs", { connection, changeId }),
+  jobDetail: (connection: P4Connection, id: string) =>
+    call<P4JobDetail>("p4_job_detail", { connection, id }),
+  jobChanges: (connection: P4Connection, id: string) =>
+    call<string[]>("p4_job_changes", { connection, id }),
   searchJobs: (connection: P4Connection, query: string) =>
     call<P4JobPage>("p4_search_jobs", { connection, query }),
   submit: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>

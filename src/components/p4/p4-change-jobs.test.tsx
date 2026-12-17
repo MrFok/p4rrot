@@ -7,7 +7,7 @@ import { chooseChoice } from "@/test/choose-choice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { P4ChangeDialog, type ChangeDialogRequest } from "./p4-change-dialog";
 
-const api = vi.hoisted(() => ({ changeJobs: vi.fn(), searchJobs: vi.fn() }));
+const api = vi.hoisted(() => ({ changeJobs: vi.fn(), searchJobs: vi.fn(), jobDetail: vi.fn(), jobChanges: vi.fn(), describe: vi.fn() }));
 vi.mock("@/lib/p4", () => ({ p4Api: api }));
 const connection = { root: "/sample", port: "example.test:1666", user: "sample", client: "sample", charset: "", stream: null, server: "fixture" };
 const close = vi.fn();
@@ -58,6 +58,29 @@ function button(name: string) {
 async function click(name: string) {
   await act(async () => button(name).click());
 }
+
+it("reads the selected job and related changes without submitting the draft", async () => {
+  api.jobDetail.mockRejectedValueOnce(new Error("denied")).mockResolvedValueOnce({
+    status: "active", user: "sample", description: "Summary line\n\nFull <details>", priority: "High",
+  });
+  api.jobChanges.mockResolvedValueOnce(["123"]);
+  api.describe.mockResolvedValueOnce({ change: { description: "Related work" } });
+  await open();
+  await click("Browse jobs");
+  await click("View job issue-12");
+  expect(api.jobDetail).toHaveBeenCalledWith(connection, "issue-12");
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not load");
+  await click("Retry");
+  expect(document.body.textContent).toContain("Full <details>");
+  expect(api.jobChanges).not.toHaveBeenCalled();
+  await click("Linked changes");
+  expect(api.jobChanges).toHaveBeenCalledWith(connection, "issue-12");
+  await click("#123");
+  expect(api.describe).toHaveBeenCalledWith(connection, "123");
+  expect(document.body.textContent).toContain("Related work");
+  expect(confirm).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
 
 it("searches on Enter without submitting and confirms only the reviewed fixes", async () => {
   await open();

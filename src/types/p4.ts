@@ -12,6 +12,13 @@ export interface P4Connection {
   server: string;
 }
 
+export interface P4JobDetail {
+  status: string;
+  description: string;
+  user: string;
+  priority: string;
+}
+
 export interface P4JobLink {
   id: string;
   status: string;

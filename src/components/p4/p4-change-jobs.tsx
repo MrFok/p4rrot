@@ -4,6 +4,7 @@ import { SearchIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { Input } from "@/components/ui/input";
+import { JobKey } from "./p4-job-detail";
 import { p4Api } from "@/lib/p4";
 import type { P4ChangeJobs, P4Connection, P4JobPage } from "@/types/p4";
 
@@ -98,7 +99,7 @@ export function ChangeJobs({
           <div className="grid max-h-32 gap-1 overflow-y-auto">
             {links.map(link => (
               <div key={link.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
-                <span className="truncate font-mono" title={link.id}>{link.id}</span>
+                <JobKey connection={connection} id={link.id} disabled={disabled} />
                 <ChoiceSelect
                   aria-label={t("p4.jobs.status", { id: link.id })}
                   disabled={disabled || !options.length}
@@ -149,7 +150,7 @@ export function ChangeJobs({
               {page.jobs.map(job => (
                 <div key={job.id} className="flex min-w-0 items-center gap-2 border-b py-1">
                   <div className="min-w-0 flex-1">
-                    <div className="truncate"><span className="font-mono">{job.id}</span> · {job.status}</div>
+                    <div className="flex items-center gap-2"><JobKey connection={connection} id={job.id} disabled={disabled} /><span className="truncate">{job.status}</span></div>
                     <p className="truncate text-muted-foreground" title={job.description}>{job.description}</p>
                   </div>
                   <Button size="xs" variant="outline" disabled={disabled || !newStatus || selected.has(job.id)}

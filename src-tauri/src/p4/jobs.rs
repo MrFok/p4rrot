@@ -130,7 +130,11 @@ fn rows(connection: &P4Connection, query: &str, limit: &str) -> AppResult<Vec<Va
     if !query.is_empty() {
         args.extend(["-e", query]);
     }
-    run(connection, &args)?
+    records(connection, &args)
+}
+
+fn records(connection: &P4Connection, args: &[&str]) -> AppResult<Vec<Value>> {
+    run(connection, args)?
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
@@ -184,6 +188,71 @@ pub fn search_jobs(connection: &P4Connection, query: &str) -> AppResult<P4JobPag
         jobs,
         more: results.len() > 50,
     })
+}
+
+#[derive(Serialize)]
+pub struct JobDetail {
+    status: String,
+    description: String,
+    user: String,
+    priority: String,
+}
+
+fn validate_job(id: &str) -> AppResult<()> {
+    if id.is_empty()
+        || id.len() > 256
+        || !id
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(AppError::msg("Choose a valid job ID."));
+    }
+    Ok(())
+}
+
+pub fn job_detail(connection: &P4Connection, id: &str) -> AppResult<JobDetail> {
+    validate_job(id)?;
+    let sample = rows(connection, "", "1")?;
+    let name = field_name(definition(&sample), "code:101", "Job");
+    let result = records(
+        connection,
+        &[
+            "-Mj",
+            "-ztag",
+            "jobs",
+            "-l",
+            "-m",
+            "1",
+            "-e",
+            &format!("{name}={id}"),
+        ],
+    )?;
+    let row = result
+        .first()
+        .filter(|row| row[name].as_str() == Some(id))
+        .ok_or_else(|| AppError::msg("Job unavailable."))?;
+    let value = |key: &str| row[key].as_str().unwrap_or_default().trim().to_owned();
+    let schema = definition(&result);
+    Ok(JobDetail {
+        status: value(field_name(schema, "code:102", "Status")),
+        description: value(field_name(schema, "code:105", "Description")),
+        user: value(field_name(schema, "code:103", "User")),
+        priority: value("Priority"),
+    })
+}
+
+pub fn job_changes(connection: &P4Connection, id: &str) -> AppResult<Vec<String>> {
+    validate_job(id)?;
+    records(connection, &["-Mj", "-ztag", "fixes", "-j", id, "-m", "51"])?
+        .iter()
+        .map(|row| {
+            row["Change"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                .map(str::to_owned)
+                .ok_or_else(|| AppError::msg("Cannot read linked change."))
+        })
+        .collect()
 }
 
 fn read_form(connection: &P4Connection, id: &str) -> AppResult<String> {
@@ -263,14 +332,7 @@ pub(super) fn edited_form(
             return Err(AppError::msg("Choose unique jobs and valid fix statuses."));
         }
         if !existing.contains(link.id.as_str()) {
-            if !link
-                .id
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                || link.id.len() > 256
-            {
-                return Err(AppError::msg("Choose a valid job ID."));
-            }
+            validate_job(&link.id)?;
             additions.push(link.id.as_str());
         }
         lines.push(format!("{} {}", link.id, link.status));

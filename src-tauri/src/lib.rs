@@ -2001,6 +2001,16 @@ async fn p4_change_jobs(
 }
 
 #[tauri::command]
+async fn p4_job_detail(connection: p4::P4Connection, id: String) -> AppResult<p4::JobDetail> {
+    blocking(move || p4::job_detail(&connection, &id)).await
+}
+
+#[tauri::command]
+async fn p4_job_changes(connection: p4::P4Connection, id: String) -> AppResult<Vec<String>> {
+    blocking(move || p4::job_changes(&connection, &id)).await
+}
+
+#[tauri::command]
 async fn p4_search_jobs(connection: p4::P4Connection, query: String) -> AppResult<p4::P4JobPage> {
     blocking(move || p4::search_jobs(&connection, &query)).await
 }
@@ -2937,6 +2947,8 @@ pub fn run() {
             p4_apply_switch,
             p4_change_jobs,
             p4_search_jobs,
+            p4_job_detail,
+            p4_job_changes,
             p4_submit,
             p4_save_change,
             p4_new_change,
