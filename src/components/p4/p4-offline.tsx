@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FilePenIcon, FolderOpenIcon, RefreshCwIcon, WifiIcon } from "lucide-react";
 import { toast } from "sonner";
 import { FileTreeFilter, FileTreeRoot, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
@@ -7,6 +7,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useTranslation } from "@/i18n";
 import { joinRoot } from "@/lib/file-search";
+import { normalizeRepoPath } from "@/lib/format";
 import { gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
 import { onWorkspaceAction } from "@/lib/p4-navigation";
@@ -17,6 +18,19 @@ import type { P4DirEntry } from "@/types/p4";
 import { CopyItem } from "./p4-menu-items";
 import { OfflineHistory } from "./p4-offline-history";
 
+const navigation = new Map<string, { open: Set<string>; selected: string }>();
+
+function below(path: string, folder: string) {
+  return path.startsWith(folder + "/") || path.startsWith(folder + "\\");
+}
+
+function survivesListing(path: string, folder: string, files: P4DirEntry[], directory: boolean) {
+  if (folder && !below(path, folder)) return true;
+  const relative = folder ? path.slice(folder.length + 1) : path;
+  const [name, child] = relative.split(/[/\\]/);
+  return files.some(file => file.name === name && file.dir === (directory || child !== undefined));
+}
+
 export function P4Offline() {
   const { activeTab } = useWorkspacePick(["activeTab"]);
   return activeTab.kind === "repo" ? <LocalFiles key={activeTab.path} root={activeTab.path} /> : null;
@@ -26,24 +40,37 @@ function LocalFiles({ root }: { root: string }) {
   const { t } = useTranslation();
   const { view, setView, reconnectAndReview } = useP4Pick(["view", "setView", "reconnectAndReview"]);
   const [entries, setEntries] = useState<Record<string, P4DirEntry[]>>({});
-  const [open, setOpen] = useState(new Set<string>());
+  const key = normalizeRepoPath(root);
+  const [open, setOpen] = useState(() => navigation.get(key)?.open ?? new Set<string>());
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(() => navigation.get(key)?.selected ?? "");
+  useLayoutEffect(() => {
+    navigation.set(key, { open, selected });
+  }, [key, open, selected]);
   const [workspace] = useState(() => offlineWorkspace(root));
   const [edits, setEdits] = useState(() => offlineFiles(workspace));
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const requests = useRef(new Map<string, symbol>());
   const busy = useRef(false);
-  const load = useCallback((folder: string) => {
+  const load = useCallback(function read(folder: string) {
     const token = Symbol();
     requests.current.set(folder, token);
     return p4Api.offlineList(root, folder).then(files => {
-      if (requests.current.get(folder) === token) setEntries(current => ({ ...current, [folder]: files }));
+      if (requests.current.get(folder) !== token) return;
+      setEntries(current => ({ ...current, [folder]: files }));
+      setOpen(current => new Set([...current].filter(path => survivesListing(path, folder, files, true))));
+      setSelected(path => survivesListing(path, folder, files, false) ? path : "");
+      const restored = navigation.get(key);
+      for (const file of files) {
+        if (file.dir && (restored?.open.has(file.path) || below(restored?.selected ?? "", file.path))) {
+          void read(file.path);
+        }
+      }
     }).catch(() => {
       if (requests.current.get(folder) === token) setError(t("p4.offlineReadError"));
     });
-  }, [root, t]);
+  }, [key, root, t]);
 
   useEffect(() => {
     const pending = requests.current;
@@ -127,7 +154,7 @@ function LocalFiles({ root }: { root: string }) {
           <h2 className="text-sm font-medium">{t(view === "submitted" ? "p4.submitted" : view === "workspace" ? "p4.workspace" : "p4.pending")}</h2>
           <Button size="icon-xs" variant="ghost" aria-label={t("p4.refresh")} onClick={() => {
             setError("");
-            for (const dir of ["", ...open]) void load(dir);
+            void load("");
           }}><RefreshCwIcon /></Button>
           <Button className="ml-auto" size="xs" disabled={editing} onClick={reconnectAndReview}><WifiIcon />{t("p4.onlineReview")}</Button>
         </header>

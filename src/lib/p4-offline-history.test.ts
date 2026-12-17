@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
+import { enterOffline } from "./p4-workspace-scan";
 import { forgetOfflineHistory, loadOfflineHistory, saveOfflineHistory } from "./p4-offline-history";
 
 afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
@@ -40,5 +41,12 @@ it("ignores malformed saved rows", () => {
   localStorage.setItem(key, JSON.stringify({ pending: [{ files: [null] }], submitted: [] }));
   expect(loadOfflineHistory("/work")).toBeNull();
   localStorage.setItem(key, "{");
+  expect(loadOfflineHistory("/work")).toBeNull();
+});
+
+it("does not load another connection's saved paths at the same root", () => {
+  enterOffline("/work", { root: "/work", port: "first", user: "alice", client: "ws" });
+  saveOfflineHistory("/work", { pending: [], submitted: [{ id: "1", description: "edit", files: [{ depotPath: "//private/a" }] }] });
+  enterOffline("/work", { root: "/work", port: "second", user: "alice", client: "ws" });
   expect(loadOfflineHistory("/work")).toBeNull();
 });
