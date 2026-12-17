@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, appendFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { EOL, tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -71,6 +71,14 @@ function createClient(workspace = sample) {
   p4(["client", "-i"], `Client: ${client}\nOwner: ${user}\nRoot: ${cwd}\nView:\n\t//depot/... //${client}/...\n`, workspace);
 }
 
+const conflicts = ["resolve/manual.txt", "resolve/yours.txt", "resolve/theirs.txt"];
+
+async function writeResolveFiles(cwd, side, lines, byte) {
+  for (const file of conflicts) await writeFile(join(cwd, file), side);
+  await writeFile(join(cwd, "resolve/clean.txt"), lines.join(EOL) + EOL);
+  await writeFile(join(cwd, "resolve/data.bin"), Buffer.from([0, byte, 255]));
+}
+
 async function seedWorkspace() {
   createClient();
   const file = join(root, "hello.txt");
@@ -80,6 +88,10 @@ async function seedWorkspace() {
   await mkdir(join(root, "partial"));
   await writeFile(join(root, "partial", "editable.txt"), "original\n");
   await writeFile(join(root, "partial", "exclusive.txt"), "exclusive\n");
+  await mkdir(join(root, "resolve"));
+  await writeResolveFiles(root, "base", ["first", "middle", "last"], 1);
+  p4(["add", "-t", "text", ...conflicts, "resolve/clean.txt"]);
+  p4(["add", "-t", "binary", "resolve/data.bin"]);
   p4(["add", "hello.txt", "art/notes.txt", "partial/editable.txt"]);
   p4(["add", "-t", "text+l", "partial/exclusive.txt"]);
   p4(["submit", "-d", "Initial change"]);
@@ -98,6 +110,11 @@ async function seedWorkspace() {
   createClient(peer);
   const asPeer = (args, input) => p4(args, input, peer);
   asPeer(["sync", "//depot/..."]);
+  p4(["edit", "resolve/..."]);
+  await writeResolveFiles(root, "local", ["local", "middle", "last"], 2);
+  asPeer(["edit", "resolve/..."]);
+  await writeResolveFiles(peer.cwd, "incoming", ["first", "middle", "incoming"], 3);
+  asPeer(["submit", "-d", "Competing edits"]);
   const remote = asPeer(["change", "-i"], "Change: new\nClient: peer-client\nUser: peer\nDescription:\n\tPeer notes\n");
   const remoteId = remote.match(/Change (\d+)/)[1];
   asPeer(["edit", "-c", remoteId, "art/notes.txt"]);
