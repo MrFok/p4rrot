@@ -22,7 +22,8 @@ import { IconBadge } from "@/components/icon-badge";
 export function StatusBadges({ flags }: { flags: P4StatusFlags }) {
   const { t } = useTranslation();
   const badges = [
-    [flags.stale, CircleAlertIcon, "p4.status.notLatest"],
+    [flags.stale, CircleAlertIcon, flags.haveRev === 0 ? "p4.status.notSynced" : "p4.status.notLatest"],
+    [flags.openedForEdit, PencilIcon, "p4.status.edit"],
     [flags.conflict, TriangleAlertIcon, "p4.status.needsResolve"],
     [flags.otherOpen, UsersIcon, "p4.status.openedOther"],
     [flags.otherLock, LockIcon, "p4.status.lockedOther"],
@@ -32,7 +33,7 @@ export function StatusBadges({ flags }: { flags: P4StatusFlags }) {
   return badges.map(([active, Icon, key]) => {
     if (!active) return null;
     const label = t(key);
-    return <span key={key} role="img" aria-label={label} title={label}><Icon className="size-3" /></span>;
+    return <span key={key} role="img" aria-label={label} title={label}><Icon className={cn("size-3", key === "p4.status.edit" && "text-status-edit")} /></span>;
   });
 }
 
@@ -50,8 +51,10 @@ export function FileStatusIcon({ status, className, ...flags }: P4StatusFlags & 
   const mark = statusMark(primary);
   if (primary === "other") flags.otherOpen = false;
   if (primary === "locked") flags.otherLock = false;
+  if (primary === "edit" || primary === "clean") flags.openedForEdit = false;
   if (primary === "stale" || primary === "conflict") flags[primary] = false;
-  const label = Object.prototype.hasOwnProperty.call(labels, primary) ? t(labels[primary as keyof typeof labels]) : undefined;
+  const label = primary === "stale" && flags.haveRev === 0 ? t("p4.status.notSynced")
+    : Object.prototype.hasOwnProperty.call(labels, primary) ? t(labels[primary as keyof typeof labels]) : undefined;
   return (
     <span className={cn("inline-flex shrink-0 items-center gap-1", className)}>
       <span className="relative inline-flex size-3.5" role={label ? "img" : undefined}
@@ -78,7 +81,7 @@ function statusMark(status: string): { iconClass: string; badge: ReactNode } | n
     return { iconClass: "text-destructive", badge: <LockIcon className="size-2.5 text-destructive" /> };
   }
   if (status === "edit") {
-    return { iconClass: "text-diff-hunk", badge: <PencilIcon className="size-2.5 text-diff-hunk" /> };
+    return { iconClass: "text-status-edit", badge: <PencilIcon className="size-2.5 text-status-edit" strokeWidth={2.5} /> };
   }
   if (status === "clean") {
     return { iconClass: "text-muted-foreground", badge: <CheckIcon className="size-2.5 text-muted-foreground" /> };

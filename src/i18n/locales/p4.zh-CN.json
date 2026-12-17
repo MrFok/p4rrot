@@ -368,6 +368,8 @@
     "changelist": "变更列表 {{value}}",
     "yourChangelist": "你的变更列表 {{value}}",
     "haveRevision": "工作区版本 {{value}}",
+    "unknownHave": "工作区版本未知",
+    "unknownHead": "最新版本未知",
     "headRevision": "最新版本 {{value}}",
     "revision": "版本 {{value}}",
     "lockedBy": "由 {{value}} 锁定",

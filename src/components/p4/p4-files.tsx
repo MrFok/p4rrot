@@ -6,6 +6,7 @@ import { ArrowRightLeftIcon, BrushCleaningIcon, DownloadIcon, FilePenIcon, Folde
 import { toast } from "sonner";
 import { VirtualFileTree, FileTreeFilter, FileTreeRoot, FilteredFileTree, type FileTreeEntry } from "@/components/file-tree";
 import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileRevisionNumbers } from "@/components/p4/file-revision-numbers";
 import { FileStatusTip } from "@/components/p4/file-status-tip";
 import { P4GetRevisionDialog, type P4RevisionTarget } from "@/components/p4/p4-get-revision-dialog";
 import { P4MoveDialog } from "@/components/p4/p4-move-dialog";
@@ -75,15 +76,15 @@ export function P4Files({ children }: { children?: ReactNode }) {
     },
     [connection],
   );
-  const depotQuery = useFileQuery(connectionKey, mode === "depot" ? query : "", searchFiles, 450);
-  const workspaceQuery = useWorkspaceSearch(mode === "workspace" ? connection : null, query);
+  const depotQuery = useFileQuery(`${connectionKey}:${p4.filesEpoch}`, mode === "depot" ? query : "", searchFiles, 450);
+  const workspaceQuery = useWorkspaceSearch(mode === "workspace" ? connection : null, query, p4.filesEpoch);
   const fileQuery = mode === "depot" ? depotQuery : workspaceQuery;
   useEffect(() => {
     const target = JSON.parse(connectionKey) as P4Connection | null;
     if (!target || mode !== "depot" || !query.trim()) return;
     const cancel = () => { void p4Api.cancelDepotSearch(target).catch(() => {}); };
     return cancel;
-  }, [connectionKey, mode, query]);
+  }, [connectionKey, mode, query, p4.filesEpoch]);
   const searchNodes = useMemo<SearchNode[]>(() => {
     if (!fileQuery.result) return [];
     return fileQuery.result.hits
@@ -429,10 +430,11 @@ function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | nu
     [depot, listDepot, listDir, root],
   );
 
-  const load = useCallback((path: string, live: () => boolean) =>
-    publishDirectory(path, depot, connection, names => readDirectory(path, names), setEntries, live),
-    [connection, depot, readDirectory],
-  );
+  const load = useCallback((path: string, live: () => boolean) => {
+    const epoch = epochRef.current;
+    return publishDirectory(path, depot, connection, names => readDirectory(path, names), setEntries,
+      () => live() && epoch === epochRef.current);
+  }, [connection, depot, readDirectory]);
 
   useEffect(() => {
     let live = true;
@@ -444,15 +446,18 @@ function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | nu
     if (epochRef.current === filesEpoch) return;
     epochRef.current = filesEpoch;
     let live = true;
-    for (const path of new Set(["", ...openRef.current])) {
+    const visible = new Set(["", ...openRef.current, ...pending.current]);
+    setEntries(current => Object.fromEntries(Object.entries(current).filter(([path]) => visible.has(path))));
+    for (const path of visible) {
       void load(path, () => live).catch(() => {});
     }
     return () => { live = false; };
   }, [filesEpoch, load]);
 
   useRevealTree(reveal, readDirectory, setEntries, setOpen, onResolved, directories => {
-    for (const directory of directories) {
-      void annotateDirectory(directory, depot, connection, setEntries, () => liveRef.current);
+    for (const [directory, shown] of Object.entries(directories)) {
+      void annotateDirectory(directory, shown, depot, connection, setEntries,
+        () => liveRef.current && epochRef.current === filesEpoch);
     }
   });
 
@@ -597,7 +602,7 @@ function useRevealTree(
   setEntries: Dispatch<SetStateAction<Record<string, P4TreeEntry[]>>>,
   setOpen: Dispatch<SetStateAction<Set<string>>>,
   onResolved: (path: string) => void,
-  onExpanded?: (directories: string[]) => void,
+  onExpanded?: (directories: Record<string, P4TreeEntry[]>) => void,
 ) {
   const resolvedRef = useRef(onResolved);
   const expandedRef = useRef(onExpanded);
@@ -625,7 +630,7 @@ function useRevealTree(
           for (const dir of result.open) next.add(dir);
           return next;
         });
-        expandedRef.current?.(Object.keys(result.entries));
+        expandedRef.current?.(result.entries);
         if (result.path !== reveal.path) resolvedRef.current(result.path);
       })
       .catch(() => {});
@@ -694,29 +699,23 @@ function publishDirectory(
     if (!live()) return;
     const shown = next.map(presentFile);
     setEntries((current) => ({ ...current, [directory]: keepKnownStatus(current[directory], shown) }));
-    void annotateDirectory(directory, depot, connection, setEntries, live);
+    void annotateDirectory(directory, shown, depot, connection, setEntries, live);
   });
 }
 
-function annotateDirectory(
+async function annotateDirectory(
   directory: string,
+  shown: P4TreeEntry[],
   depot: boolean,
   connection: P4Connection | null,
   setEntries: Dispatch<SetStateAction<Record<string, P4TreeEntry[]>>>,
   live: () => boolean,
 ) {
-  if (!connection || (depot && !directory)) return Promise.resolve();
-  return p4Api
-    .listingStatus(connection, directory, depot)
-    .then((statuses) => {
-      if (!live()) return;
-      setEntries((current) => {
-        const existing = current[directory];
-        if (!existing) return current;
-        return { ...current, [directory]: mergeListingStatus(existing, statuses, depot) };
-      });
-    })
-    .catch(() => {});
+  if (!connection || (depot && !directory)) return;
+  const statuses = await p4Api.listingStatus(connection, directory, depot).catch(() => []);
+  if (!live()) return;
+  const entries = mergeListingStatus(shown, statuses, depot);
+  setEntries(current => current[directory] ? { ...current, [directory]: entries } : current);
 }
 
 function keepKnownStatus(previous: P4TreeEntry[] | undefined, next: P4TreeEntry[]) {
@@ -725,7 +724,8 @@ function keepKnownStatus(previous: P4TreeEntry[] | undefined, next: P4TreeEntry[
   return next.map((entry) => {
     const known = prior.get(entry.path);
     if (!known?.p4Status) return entry;
-    return { ...entry, p4Status: known.p4Status, ignored: entry.ruleIgnored && !isVersioned(known.p4Status), icon: known.icon, iconTitle: known.iconTitle };
+    return { ...entry, p4Status: known.p4Status, ignored: entry.ruleIgnored && !isVersioned(known.p4Status),
+      icon: known.icon, iconTitle: known.iconTitle, suffix: known.suffix };
   });
 }
 
@@ -735,13 +735,15 @@ function mergeListingStatus(entries: P4TreeEntry[], statuses: P4EntryStatus[], d
   const byName = new Map<string, P4EntryStatus>();
   const nameKey = (name: string) => pathsIgnoreCase() ? name.toLowerCase() : name;
   for (const status of statuses) {
-    byPath.set(normalizeRepoPath(status.path), status);
+    byPath.set(depot ? status.path : normalizeRepoPath(status.path), status);
+    if (depot) continue;
     const name = nameKey(status.path.split(pathsIgnoreCase() ? /[/\\]/ : /\//).pop() ?? "");
     if (name) byName.set(name, status);
   }
   return entries.map((entry) => {
     if (entry.dir) return entry;
-    const found = byPath.get(normalizeRepoPath(entry.path)) ?? byName.get(nameKey(entry.name));
+    const found = depot ? byPath.get(entry.path)
+      : byPath.get(normalizeRepoPath(entry.path)) ?? byName.get(nameKey(entry.name));
     if (!found && depot) return entry;
     const status = found?.status ?? "local";
     const detail = found?.detail || (found ? "" : "Not in the depot");
@@ -750,6 +752,7 @@ function mergeListingStatus(entries: P4TreeEntry[], statuses: P4EntryStatus[], d
       p4Status: status,
       ignored: entry.ruleIgnored && !isVersioned(status),
       icon: <FileStatusIcon status={status} {...pickStatusFlags(found)} />,
+      suffix: found ? <FileRevisionNumbers file={found} /> : undefined,
       iconTitle: detail ? <FileStatusTip text={detail} /> : undefined,
     };
   });
@@ -779,6 +782,9 @@ function includeVersionedParents(entries: Record<string, P4TreeEntry[]>) {
 
 function pickStatusFlags(item?: P4StatusFlags): P4StatusFlags {
   return {
+    haveRev: item?.haveRev,
+    headRev: item?.headRev,
+    openedForEdit: item?.openedForEdit,
     stale: item?.stale,
     conflict: item?.conflict,
     otherOpen: item?.otherOpen,
@@ -790,6 +796,7 @@ function pickStatusFlags(item?: P4StatusFlags): P4StatusFlags {
 
 function decorateSearchEntry(node: SearchNode, entry: FileTreeEntry): FileTreeEntry {
   return { ...entry, icon: node.dir ? undefined : <FileStatusIcon status={node.status} {...pickStatusFlags(node)} />,
+    suffix: node.dir ? undefined : <FileRevisionNumbers file={node} />,
     iconTitle: node.detail ? <FileStatusTip text={node.detail} /> : undefined };
 }
 
@@ -802,6 +809,7 @@ function presentFile(entry: P4DirEntry): P4TreeEntry {
     p4Status: entry.status,
     ignored: entry.ignored && !isVersioned(entry.status),
     icon: entry.dir ? undefined : <FileStatusIcon status={entry.status} {...pickStatusFlags(entry)} />,
+    suffix: entry.dir ? undefined : <FileRevisionNumbers file={entry} />,
     iconTitle: entry.detail ? <FileStatusTip text={entry.detail} /> : undefined,
   };
 }

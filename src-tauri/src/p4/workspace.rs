@@ -102,6 +102,13 @@ fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4StatusFlags {
+    /// Zero means mapped but not synced; absent means the workspace revision is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub have_rev: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opened_for_edit: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub stale: bool,
     #[serde(default, skip_serializing_if = "is_false")]

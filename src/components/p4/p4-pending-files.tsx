@@ -1,5 +1,6 @@
 import { useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { FileRevisionNumbers } from "@/components/p4/file-revision-numbers";
 import { FileStatusTip, fileStatusText } from "@/components/p4/file-status-tip";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -93,6 +94,8 @@ export function PendingFiles({
         onContextMenu={() => onContextMenu?.(drag)}
       >
         <FileStatusIcon status={file.status || p4ActionStatus(file.action)} className="mr-1"
+          haveRev={file.haveRev}
+          openedForEdit={file.openedForEdit}
           stale={file.stale ?? /^Not (latest|synced)$/m.test(file.detail)}
           conflict={file.conflict ?? /^Needs resolve$/m.test(file.detail)}
           otherOpen={file.otherOpen ?? /^Opened by /m.test(file.detail)}
@@ -100,6 +103,7 @@ export function PendingFiles({
           ourLock={file.ourLock ?? /^Locked by you$/m.test(file.detail)}
           shelved={file.shelved} />
         <span className="min-w-0 flex-1 truncate font-mono">{depotBase(file.depotPath)}</span>
+        <FileRevisionNumbers file={file} />
       </button>
     );
     const text = fileStatusText(file.depotPath, file.detail, file.action);

@@ -368,6 +368,8 @@
     "changelist": "Changelist {{value}}",
     "yourChangelist": "Your changelist {{value}}",
     "haveRevision": "Have revision {{value}}",
+    "unknownHave": "Workspace revision unknown",
+    "unknownHead": "Head revision unknown",
     "headRevision": "Head revision {{value}}",
     "revision": "Revision {{value}}",
     "lockedBy": "Locked by {{value}}",

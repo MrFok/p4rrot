@@ -60,6 +60,7 @@
   --diff-del-char: color-mix(in oklch, var(--diff-del) 22%, var(--diff-del-bg));
   --diff-hunk: oklch(0.48 0.09 250);
   --status-warning: oklch(0.48 0.12 70);
+  --status-edit: oklch(0.47 0.2 278);
   --syntax-comment: #6a737d;
   --syntax-keyword: #cf222e;
   --syntax-string: #0a3069;
@@ -131,6 +132,7 @@
   --diff-del-char: color-mix(in oklch, var(--diff-del) 34%, var(--diff-del-bg));
   --diff-hunk: oklch(0.76 0.08 250);
   --status-warning: oklch(0.8 0.13 85);
+  --status-edit: oklch(0.8 0.12 278);
   --syntax-comment: #8b949e;
   --syntax-keyword: #ff7b72;
   --syntax-string: #a5d6ff;
@@ -203,6 +205,7 @@
   --color-diff-del-char: var(--diff-del-char);
   --color-diff-hunk: var(--diff-hunk);
   --color-status-warning: var(--status-warning);
+  --color-status-edit: var(--status-edit);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
