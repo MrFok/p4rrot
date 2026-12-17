@@ -172,6 +172,12 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
     return rows;
   }
 
+  const reviewFiles = rowsInOrder().filter(row => row.change === p4.selectedChange);
+  const reviewIndex = reviewFiles.findIndex(row => row.path === p4.selectedFile && row.shelved === p4.selectedShelved);
+  function reviewFile(row: PendingDragFile | undefined) {
+    return row && reviewIndex >= 0 ? () => chooseFile(row.change, row.path, row.shelved) : undefined;
+  }
+
   function pickFile(event: MouseEvent, file: PendingDragFile) {
     if (didDrag.current) return;
     const key = rowKey(file);
@@ -559,6 +565,8 @@ export function P4Pending({ showHistory, onToggleHistory }: { showHistory: boole
             <ShelfReadError message={selectedShelf.message} retry={() => void loadPendingShelf(p4.selectedChange, true)} />
           ) : (
             <P4Diff
+              onPrevFile={reviewFile(reviewFiles[reviewIndex - 1])}
+              onNextFile={reviewFile(reviewFiles[reviewIndex + 1])}
               fileSource={p4.selectedFile ? p4.selectedShelved ? {kind:"shelf",path:p4.selectedFile,changeId:p4.selectedChange} : {kind:"opened",path:p4.selectedFile} : undefined}
               diff={p4.diff}
               loading={p4.diffLoading || Boolean(needsShelf && selectedShelf?.status !== "ready")}

@@ -1,10 +1,12 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { DiffReview } from "@/components/diff-review";
+import { diffChunks, type ReviewRow } from "@/lib/diff-chunks";
 import { useDiffSearch } from "@/components/diff-search";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { changeRange, hunkChanges, isChange, lineRefs, splitRows, type SplitRow } from "@/lib/diff-select";
+import { changeRange, hunkChanges, isChange, lineRefs, splitRows } from "@/lib/diff-select";
 import { diffLineSpans, hunkLabel, languageFor, styleSpans, textColumns, type StyledSpan, type TextSpan, type TokenRange } from "@/lib/diff-text";
 import { searchSpans, type TextMatch } from "@/lib/text-search";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
@@ -56,10 +58,17 @@ export const DiffCode = memo(function DiffCode({
   diff,
   lineActions,
   split = false,
+  compact,
+  leftLabel, rightLabel, onNextFile, onPrevFile,
 }: {
   diff: FileDiff;
   lineActions?: DiffLineActions;
   split?: boolean;
+  compact?: boolean;
+  leftLabel?: string;
+  rightLabel?: string;
+  onNextFile?: () => void;
+  onPrevFile?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const formatNumber = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? "en").format(value);
@@ -75,7 +84,11 @@ export const DiffCode = memo(function DiffCode({
     [diff],
   );
   const hunks = useMemo(() => hunkChanges(diff.lines), [diff]);
-  const pairs = useMemo(() => (split ? splitRows(diff.lines) : null), [diff, split]);
+  const reviewable = compact !== undefined;
+  const [expanded, setExpanded] = useState(new Map<number, number>());
+  const match = compact ? search?.active?.line : undefined;
+  const chunks = useMemo(() => reviewable ? diffChunks(diff, expanded, match) : null, [diff, expanded, match, reviewable]);
+  const pairs = useMemo(() => compact ? chunks?.rows : split ? chunks?.full ?? splitRows(diff.lines) : null, [chunks, compact, diff, split]);
   const [paneWidth, setPaneWidth] = useState(0);
   const [ch, setCh] = useState(7.2);
   const charsPerSide = useMemo(() => {
@@ -86,16 +99,16 @@ export const DiffCode = memo(function DiffCode({
     return Math.max(1, Math.floor(side / ch) - 1);
   }, [ch, paneWidth, split]);
   const splitHeights = useMemo(() => {
-    if (!pairs) return null;
+    if (!pairs || compact) return null;
     return pairs.map((row) => {
-      if (row.kind === "hunk" || charsPerSide <= 0) return DIFF_ROW_HEIGHT;
+      if (row.kind !== "pair" || charsPerSide <= 0) return DIFF_ROW_HEIGHT;
       const wraps = (index: number | null) => {
         if (index === null) return 1;
         return Math.max(1, Math.ceil(textColumns(diff.lines[index].content) / charsPerSide));
       };
       return Math.max(wraps(row.left), wraps(row.right)) * DIFF_ROW_HEIGHT;
     });
-  }, [charsPerSide, diff, pairs]);
+  }, [charsPerSide, diff, pairs, compact]);
   const rows = useWindowedRows(
     splitHeights ?? (pairs ? pairs.length : diff.lines.length),
     splitHeights ? 8 : DIFF_ROW_HEIGHT,
@@ -105,13 +118,15 @@ export const DiffCode = memo(function DiffCode({
     let offset = 0;
     return splitHeights.map(height => {const top = offset; offset += height; return top;});
   }, [splitHeights]);
+  const offsets = useMemo(() => chunks?.hunks.map(hunk => compact ? hunk.compactRow * DIFF_ROW_HEIGHT
+    : searchOffsets?.[hunk.splitRow] ?? hunk.line * DIFF_ROW_HEIGHT) ?? [], [chunks, compact, searchOffsets]);
   const { id: matchId, line: matchLine, start: matchStart, end: matchEnd } = search?.active ?? {};
   const pendingJump = useRef<"requested" | "waitingForRow" | null>(null);
   const viewport = rows.viewport;
 
   useLayoutEffect(() => {
     pendingJump.current = matchId === undefined ? null : "requested";
-  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split]);
+  }, [viewport, matchId, matchLine, matchStart, matchEnd, search?.navigationId, diff.path, split, compact]);
 
   // A distant match takes two renders: scroll to its virtual row, then align the mark once it mounts.
   useLayoutEffect(() => {
@@ -121,7 +136,7 @@ export const DiffCode = memo(function DiffCode({
       pendingJump.current = null;
       mark.scrollIntoView({ block: "nearest", inline: "center" });
     } else if (pendingJump.current === "requested") {
-      const index = pairs ? pairs.findIndex(row => row.kind === "hunk" ? row.index === matchLine : row.left === matchLine || row.right === matchLine) : matchLine;
+      const index = pairs ? pairs.findIndex(row => row.kind === "hunk" ? row.index === matchLine : row.kind === "pair" && (row.left === matchLine || row.right === matchLine)) : matchLine;
       if (index < 0) return;
       pendingJump.current = "waitingForRow";
       const top = searchOffsets?.[index] ?? index * DIFF_ROW_HEIGHT;
@@ -149,7 +164,7 @@ export const DiffCode = memo(function DiffCode({
 
   useLayoutEffect(() => {
     const node = rows.viewport;
-    if (!node || !split) return;
+    if (!node || !split || compact) return;
     const measure = () => {
       const pre = node.querySelector("pre");
       const width = pre?.clientWidth || node.clientWidth;
@@ -165,7 +180,7 @@ export const DiffCode = memo(function DiffCode({
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [rows.viewport, split]);
+  }, [rows.viewport, split, compact]);
 
   function setPicked(set: ReadonlySet<number>, nextAnchor: number | null) {
     setPicks({ diff, set, anchor: nextAnchor });
@@ -330,12 +345,19 @@ export const DiffCode = memo(function DiffCode({
           </span>
           <span className={cn("text-center", markerTone(line))}>{marker(line)}</span>
         </span>
-        {lineText(index, true)}
+        {compact ? <span className="overflow-clip"><span className="block w-max [transform:translateX(var(--diff-x,0px))]">{lineText(index)}</span></span> : lineText(index, true)}
       </span>
     );
   }
 
-  function splitRow(row: SplitRow, key: number) {
+  function splitRow(row: ReviewRow, key: number) {
+    if (row.kind === "gap") {
+      const count = Math.min(row.count, 20);
+      return <button type="button" key={key} className="block h-5 w-full bg-muted/50 text-center font-sans text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+        onClick={() => setExpanded(current => new Map(current).set(row.start, count))}>
+        {t("diffReview.expand", { count, remaining: row.count })}
+      </button>;
+    }
     if (row.kind === "hunk") {
       return (
         <div key={key} className="flex h-5 items-center bg-muted/50 px-2 text-diff-hunk">
@@ -377,19 +399,22 @@ export const DiffCode = memo(function DiffCode({
           </Button>
         </div>
       ) : null}
-      <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef} viewportClassName="[overflow-anchor:none]">
+      {diff.truncated && <div role="alert" className="shrink-0 border-b px-3 py-1.5 text-xs text-destructive">{t("diffReview.incomplete")}</div>}
+      {reviewable && <DiffReview viewport={viewport} compact={Boolean(compact)} offsets={offsets} leftLabel={leftLabel} rightLabel={rightLabel} onNextFile={onNextFile} onPrevFile={onPrevFile} />}
+      <ScrollArea className="min-h-0 flex-1" gutter={false} viewportRef={rows.viewportRef}
+        onScroll={compact ? event => event.currentTarget.style.setProperty("--diff-x", -event.currentTarget.scrollLeft + "px") : undefined}
+        viewportClassName={cn("[overflow-anchor:none]", compact && "[container-type:inline-size]")}>
         <pre
           className={cn("font-mono text-[12px] leading-5 [tab-size:4]", pairs && "w-full")}
-          style={pairs ? undefined : { minWidth: `calc(${DIFF_GUTTER} + ${widest}ch)` }}
+          style={compact ? { minWidth: "calc(50cqw + 5.25rem + " + widest + "ch)" } : pairs ? undefined : { minWidth: `calc(${DIFF_GUTTER} + ${widest}ch)` }}
         >
-          <div className="transition-none" style={{ height: rows.before }} />
-          {pairs
-            ? pairs.slice(rows.start, rows.end).map((row, offset) => splitRow(row, rows.start + offset))
-            : diff.lines.slice(rows.start, rows.end).map((_, offset) => unifiedRow(rows.start + offset))}
-          <div className="transition-none" style={{ height: rows.after }} />
-          {diff.truncated ? (
-            <div className="px-3 py-2 text-muted-foreground">{t("git-files.truncated")}</div>
-          ) : null}
+          <div className={compact ? "sticky left-0 w-[100cqw]" : undefined}>
+            <div className="transition-none" style={{ height: rows.before }} />
+            {pairs
+              ? pairs.slice(rows.start, rows.end).map((row, offset) => splitRow(row, rows.start + offset))
+              : diff.lines.slice(rows.start, rows.end).map((_, offset) => unifiedRow(rows.start + offset))}
+            <div className="transition-none" style={{ height: rows.after }} />
+          </div>
         </pre>
       </ScrollArea>
       <Dialog open={confirmDiscard !== null} onOpenChange={(open) => !open && setConfirmDiscard(null)}>

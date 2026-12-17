@@ -46,3 +46,19 @@ it("keeps external actions for images and binary files without text-only control
   expect(document.querySelector('[aria-label="Side by side"]')).toBeNull();
   await click("Open in diff tool");expect(actions.diff).toHaveBeenCalledOnce();
 });
+
+it("offers compact review only when controlled and leaves split preferences intact", async () => {
+  const change = vi.fn();
+  await act(async () => root.render(<TooltipProvider><DiffToolbar textual compact={false} onCompact={change} /></TooltipProvider>));
+  await click("Compact");
+  expect(change).toHaveBeenCalledWith(true);
+  expect(actions.options).not.toHaveBeenCalled();
+});
+
+it("switches from compact to full split even when unified was preferred", async () => {
+  const change = vi.fn(), split = vi.fn();
+  await act(async () => root.render(<TooltipProvider><DiffToolbar textual compact onCompact={change} onSplit={split} /></TooltipProvider>));
+  await click("Side by side");
+  expect(change).toHaveBeenCalledWith(false);
+  expect(split).toHaveBeenCalledWith(true);
+});
