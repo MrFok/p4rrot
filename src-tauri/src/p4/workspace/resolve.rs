@@ -41,14 +41,14 @@ pub fn resolve_view(
     let preview = run_ok(&env, &["-ztag", "resolve", "-n", "-o", &spec], None)?;
     let (facts, pending_resolves) = pending_resolve_facts(&preview, &spec)
         .ok_or_else(|| AppError::msg("This file does not need resolve."))?;
-    let (diff, comparable, working_copy) = resolve_diff(&env, &facts, ignore_whitespace);
+    let (mut diff, comparable, working_copy) = resolve_diff(&env, &facts, ignore_whitespace);
+    diff.binary |= binary_resolve(&facts.kind);
+    let content = !diff.binary && resolve_can_merge(&facts.action, &facts.kind);
     Ok(P4ResolveView {
         path: facts.depot.clone(),
         summary: resolve_summary(&facts),
-        content: resolve_can_merge(&facts.action, &facts.kind),
-        auto_mergeable: pending_resolves == 1
-            && resolve_can_merge(&facts.action, &facts.kind)
-            && auto_merge_available(&env, &spec),
+        content,
+        auto_mergeable: pending_resolves == 1 && content && auto_merge_available(&env, &spec),
         comparable,
         working_copy,
         pending_resolves,
@@ -111,7 +111,11 @@ pub fn resolve_accept(connection: &P4Connection, path: &str, mode: &str) -> AppR
     }
     let env = env_for(connection);
     let spec = workspace_file_spec(&connection.root, path);
-    run_ok(&env, &["resolve", flag, &spec], None)?;
+    // p4 exits successfully with no result when the resolve is already gone.
+    let result = run_ok(&env, &["resolve", flag, &spec], None)?;
+    if result.trim().is_empty() {
+        return Err(AppError::msg("This file does not need resolve."));
+    }
     if resolve_still_open(&env, &spec)? {
         return Err(AppError::msg(if mode == "merge" {
             crate::error::P4_RESOLVE_CONFLICTS
@@ -498,10 +502,14 @@ fn revision_span(file: &str, start: &str, end: &str) -> String {
     }
 }
 
+fn binary_resolve(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("2wayraw") || kind.to_ascii_lowercase().contains("binary")
+}
+
 fn resolve_can_merge(action: &str, kind: &str) -> bool {
     let action = action.to_lowercase();
     let kind = kind.to_lowercase();
-    if kind.contains("binary") || kind.contains("delete") || action == "delete" {
+    if binary_resolve(&kind) || kind.contains("delete") || action == "delete" {
         return false;
     }
     kind.contains("content") || action == "content" || action == "merge" || action == "edit"

@@ -107,8 +107,9 @@ fn isolated_perforce_workspace() {
     assert_eq!(change.files[0].action, "edit");
     check_team_shelves(&connection);
     let history = submitted(&connection, "", "", 20, None).unwrap();
-    assert_eq!(history.changes.len(), 3);
-    assert_eq!(history.changes[2].description.trim(), "Initial change");
+    assert_eq!(history.changes.len(), 4);
+    assert_eq!(history.changes[0].client, "peer-client");
+    assert_eq!(history.changes[3].description.trim(), "Initial change");
     let path = "//depot/hello.txt".to_owned();
     let rev = |number: &str| history::P4FileVersion::Revision {
         depot_path: path.clone(),
@@ -138,6 +139,7 @@ fn isolated_perforce_workspace() {
 
     assert!(connection.port.starts_with("127.0.0.1:"));
     assert_eq!(connection.root, root);
+    check_competing_edits(&connection);
     let folder = std::path::Path::new(&root).join("art");
     let notes = folder.join("notes.txt");
     let scopes = [folder.to_str().unwrap().to_owned()];
@@ -176,6 +178,109 @@ fn isolated_perforce_workspace() {
         "edited while offline"
     );
     check_partial_reconcile(&connection);
+}
+
+#[cfg(test)]
+fn check_competing_edits(connection: &P4Connection) {
+    use std::fs;
+
+    let folder = std::path::Path::new(&connection.root).join("resolve");
+    let scope = "//depot/resolve/...";
+    let manual = "//depot/resolve/manual.txt";
+    let yours = "//depot/resolve/yours.txt";
+    let theirs = "//depot/resolve/theirs.txt";
+    let clean = "//depot/resolve/clean.txt";
+    let binary = "//depot/resolve/data.bin";
+    let check_pending = |unresolved: bool| {
+        let pending = refresh_pending(connection, |_| {}).unwrap();
+        let change = pending
+            .iter()
+            .find(|change| change.id == "default")
+            .unwrap();
+        for path in [manual, yours, theirs, clean, binary] {
+            let file = change
+                .files
+                .iter()
+                .find(|file| file.depot_path == path)
+                .unwrap();
+            assert_eq!(file.action, "edit", "{path}");
+            assert_eq!(file.flags.conflict, unresolved, "{path}");
+            assert_eq!(file.status == "conflict", unresolved, "{path}");
+        }
+    };
+
+    let synced = sync(connection, &[scope.into()], false, |_| {}).unwrap();
+    assert!(!synced.output.failed);
+    check_pending(true);
+    let view = resolve_view(connection, manual, false).unwrap();
+    assert_eq!(view.pending_resolves, 1);
+    assert!(view.content && view.comparable && view.working_copy);
+    assert!(!view.auto_mergeable);
+    for (kind, text) in [("delete", "incoming"), ("add", "local")] {
+        assert!(view
+            .diff
+            .lines
+            .iter()
+            .any(|line| line.kind == kind && line.content == text));
+    }
+    let snapshot = manual_resolve_view(connection, manual).unwrap();
+    assert_eq!(snapshot.base, "base");
+    assert_eq!(snapshot.yours, "local");
+    assert_eq!(snapshot.theirs, "incoming");
+    let local = folder.join("manual.txt");
+    let fingerprint = snapshot.fingerprint;
+    // Cancelling the manual editor discards the preview without applying it.
+    assert_eq!(fs::read(&local).unwrap(), b"local");
+    let reopened = manual_resolve_view(connection, manual).unwrap();
+    assert_eq!(reopened.fingerprint, fingerprint);
+    let error = resolve_accept(connection, manual, "merge").unwrap_err();
+    assert_eq!(error.to_string(), crate::error::P4_RESOLVE_CONFLICTS);
+    assert!(
+        manual_resolve_apply(connection, manual, "<<<<<<< ours\n", &reopened.fingerprint).is_err()
+    );
+    assert_eq!(fs::read(&local).unwrap(), b"local");
+
+    fs::write(&local, "later edit").unwrap();
+    let error =
+        manual_resolve_apply(connection, manual, "stale", &reopened.fingerprint).unwrap_err();
+    assert_eq!(error.to_string(), review::STALE);
+    assert_eq!(fs::read(&local).unwrap(), b"later edit");
+    let fresh = manual_resolve_view(connection, manual).unwrap();
+    assert_eq!(fresh.yours, "later edit");
+    let eol = if cfg!(windows) { "\r\n" } else { "\n" };
+    let preview = resolve_view(connection, clean, false).unwrap();
+    assert!(preview.auto_mergeable);
+    assert_eq!(
+        fs::read_to_string(folder.join("clean.txt")).unwrap(),
+        ["local", "middle", "last", ""].join(eol)
+    );
+    let raw = resolve_view(connection, binary, false).unwrap();
+    assert!(raw.diff.binary);
+    assert!(!raw.content && !raw.auto_mergeable);
+    assert!(manual_resolve_view(connection, binary).is_err());
+    assert_eq!(fs::read(folder.join("data.bin")).unwrap(), [0, 2, 255]);
+    check_pending(true);
+
+    let merged = "later edit + incoming\r\n";
+    manual_resolve_apply(connection, manual, merged, &fresh.fingerprint).unwrap();
+    assert!(resolve_accept(connection, manual, "theirs").is_err());
+    assert_eq!(fs::read(&local).unwrap(), merged.as_bytes());
+    resolve_accept(connection, yours, "yours").unwrap();
+    assert_eq!(fs::read(folder.join("yours.txt")).unwrap(), b"local");
+    resolve_accept(connection, theirs, "theirs").unwrap();
+    assert_eq!(fs::read(folder.join("theirs.txt")).unwrap(), b"incoming");
+    resolve_accept(connection, clean, "merge").unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.join("clean.txt")).unwrap(),
+        ["local", "middle", "incoming", ""].join(eol)
+    );
+    resolve_accept(connection, binary, "theirs").unwrap();
+    assert_eq!(fs::read(folder.join("data.bin")).unwrap(), [0, 3, 255]);
+    check_pending(false);
+    assert!(review::run(connection, &["-ztag", "resolve", "-n", scope])
+        .unwrap()
+        .trim()
+        .is_empty());
 }
 
 #[cfg(test)]
