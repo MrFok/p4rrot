@@ -22,6 +22,11 @@ it("drops the legacy analytics setting without losing other preferences", () => 
   expect(prefs.autoFetchMinutes).toBe(15);
 });
 
+it("defaults older preferences to Depot first and retains the saved tree order", () => {
+  expect(normalizePrefs({}).p4TreeOrder).toBe("depotFirst");
+  expect(normalizePrefs({ p4TreeOrder: "workspaceFirst" }).p4TreeOrder).toBe("workspaceFirst");
+});
+
 describe("normalizeSidebarOrder", () => {
   it("drops unknown or repeated views and appends the missing ones", () => {
     expect(normalizeSidebarOrder(null)).toEqual(["changes", "history", "stash", "files"]);

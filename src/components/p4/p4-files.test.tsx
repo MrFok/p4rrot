@@ -1,27 +1,33 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { P4TreeCacheProvider } from "./p4-tree-cache";
 import { P4Files } from "./p4-files";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { requestWorkspaceAction } from "@/lib/p4-navigation";
+import { requestWorkspaceAction, showTree } from "@/lib/p4-navigation";
+import { defaultPrefs } from "@/lib/prefs";
 import { setLanguagePreference } from "@/i18n";
 import type { P4DirEntry, P4EntryStatus, P4FileSearch } from "@/types/p4";
 
 const actions=vi.hoisted(()=>({fileAction:vi.fn(),listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),closeSearch:vi.fn(),cancel:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
-vi.mock("@/state/use-panel-group-layout", () => ({ usePanelGroupLayout: () => ({}) }));
-vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({connection:actions.connection,fileAction:actions.fileAction,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
+const prefs = { ...defaultPrefs, panelLayouts: { ...defaultPrefs.panelLayouts, p4Files: { "p4-tree": 32, "p4-file-main": 68 } } };
+const updatePanelLayout = vi.fn();
+vi.mock("@/state/workspace-context", () => ({
+  useWorkspaceSelect: (select: (state: object) => unknown) => select({ prefs }),
+  useWorkspacePick: () => ({ updatePanelLayout }),
+}));
+vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({setView:vi.fn(),connection:actions.connection,fileAction:actions.fileAction,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
 vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch}),cancelDepotSearch:actions.cancel}}));
 vi.mock("@/components/p4/p4-file-history",()=>({P4FileHistory:({path}:{path:string})=><div data-file-history={path}/> }));
 vi.mock("@/components/p4/p4-file-view",()=>({P4FileView:({path}:{path:string})=><div data-file-view={path}/> }));
 vi.mock("@/components/p4/p4-directory-history",()=>({P4DirectoryHistory:({path}:{path:string})=><div data-directory-history={path}/> }));
-vi.mock("@/components/ui/resizable",()=>({ResizablePanelGroup:({children}:{children:ReactNode})=><div>{children}</div>,ResizablePanel:({children}:{children:ReactNode})=><div>{children}</div>,ResizableHandle:()=>null}));
 let root:Root,container:HTMLDivElement,sequence=0;
 function entry(name:string,dir=false,ignored=false):P4DirEntry {return {name:name.split("/").at(-1)!,path:`/workspace/${name}`,dir,ignored,status:"",detail:""};}
 function rows(path:string) {return [...container.querySelectorAll<HTMLButtonElement>('button[data-tree-path]')].filter(row=>row.dataset.treePath===path);}
 async function render(visible = true) {await act(async()=>root.render(<TooltipProvider><P4TreeCacheProvider>{visible && <P4Files/>}</P4TreeCacheProvider></TooltipProvider>));}
 beforeEach(()=>{
+  prefs.p4TreeOrder = defaultPrefs.p4TreeOrder;
   vi.stubGlobal("ResizeObserver",class {observe(){} unobserve(){} disconnect(){}});
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();actions.epoch=0;actions.connection={...actions.connection,root:"/workspace",client:`client-${++sequence}`};
   actions.listDir.mockImplementation(async (relative:string)=>relative ? [entry(`${relative}/child.txt`)] : [entry("cache",true,true),entry("output.tmp",false,true)]);actions.status.mockResolvedValue([]);actions.cancel.mockResolvedValue(undefined);
@@ -31,15 +37,89 @@ beforeEach(()=>{
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();});
 
-it("switches to Depot and defaults to Workspace when reopened", async () => {
+it("orders the tabs independently of the active tree and reopens on Workspace", async () => {
+  const tabs = () => [...container.querySelectorAll('[aria-label="File tree"] button')].map(button => button.textContent);
   const depot = () => [...container.querySelectorAll("button")].find(button => button.textContent?.trim() === "Depot")!;
   await render();
+  expect(tabs()).toEqual(["Depot", "Workspace"]);
   expect(depot().getAttribute("aria-pressed")).toBe("false");
   await act(async () => depot().click());
+  prefs.p4TreeOrder = "workspaceFirst";
+  await render();
+  expect(tabs()).toEqual(["Workspace", "Depot"]);
   expect(depot().getAttribute("aria-pressed")).toBe("true");
   await act(async () => root.render(null));
   await render();
   expect(depot().getAttribute("aria-pressed")).toBe("false");
+});
+
+it("restores the saved split and file history without remounting or saving a collapsed layout", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.id === "p4-tree" ? 320 : 680;
+  });
+  await render();
+  await act(async () => showTree("depot", "//depot/src/app.ts"));
+  const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Hide preview"]')!;
+  const preview = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+  const history = preview.querySelector('[data-file-history="//depot/src/app.ts"]')!;
+  expect(history).not.toBeNull();
+  expect(preview.style.flexGrow).toBe("68");
+  await act(async () => toggle.click());
+  expect(preview.hidden).toBe(true);
+  expect(container.querySelector<HTMLElement>('[role="separator"]')!.hidden).toBe(true);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.getAttribute("aria-label")).toBe("Show preview");
+  await act(async () => toggle.click());
+  expect(preview.hidden).toBe(false);
+  expect(preview.contains(history)).toBe(true);
+  expect(preview.style.flexGrow).toBe("68");
+  expect(updatePanelLayout).not.toHaveBeenCalled();
+});
+
+it("shows the leaf and copies the exact selected local or depot path", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const local = "C:\\workspace\\My File.txt";
+  const depot = "//depot/src/My File.txt";
+  actions.connection = { ...actions.connection, root: "C:\\workspace" };
+  actions.listDir.mockResolvedValue([{ ...entry("My File.txt"), path: local }]);
+  actions.listDepot.mockResolvedValue([{ ...entry("My File.txt"), path: depot }]);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    await render();
+    const copy = () => container.querySelector<HTMLButtonElement>('[aria-label="Copy path"]');
+    expect(copy()).toBeNull();
+    await act(async () => rows(local)[0].click());
+    expect(copy()!.textContent).toBe("My File.txt");
+    await act(async () => copy()!.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(local);
+    await act(async () => copy()!.blur());
+    await act(async () => copy()!.click());
+    expect(writeText).toHaveBeenLastCalledWith(local);
+    await act(async () => showTree("depot"));
+    await act(async () => rows(depot)[0].click());
+    expect(copy()!.textContent).toBe("My File.txt");
+    await act(async () => copy()!.click());
+    expect(writeText).toHaveBeenLastCalledWith(depot);
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("keeps other views visible and opens an explicit history request after hiding the preview", async () => {
+  await render();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Hide preview"]')!.click());
+  const show = async (child: string | null) => act(async () => root.render(
+    <TooltipProvider><P4TreeCacheProvider><P4Files>{child}</P4Files></P4TreeCacheProvider></TooltipProvider>
+  ));
+  await show("Pending");
+  const main = document.getElementById("p4-file-main")!;
+  expect(main.hidden).toBe(false);
+  expect(main.textContent).toBe("Pending");
+  await show(null);
+  expect(main.hidden).toBe(true);
+  await act(async () => showTree("depot", "//depot/src/app.ts"));
+  expect(main.hidden).toBe(false);
+  expect(main.querySelector('[data-file-history="//depot/src/app.ts"]')).not.toBeNull();
 });
 
 it("scopes directory reconciliation and cleanup to the right-clicked folder", async () => {

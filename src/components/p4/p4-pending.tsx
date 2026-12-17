@@ -14,6 +14,7 @@ import { ChangeBadge } from "@/components/p4/change-badge";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
 import { PendingFiles, openedSelection, rowKey, type PendingFile, type PendingDragFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
+import { PreviewToggle } from "./p4-preview-controls";
 import { PresubmitReviewDialog } from "./p4-presubmit-review-dialog";
 import { P4Resolve } from "@/components/p4/p4-resolve";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,7 @@ import { t, useTranslation } from "@/i18n";
 
 export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }: { jump?: P4Changelist; onJumpHandled?: () => void; showHistory: boolean; onToggleHistory: () => void }) {
   const panels = usePanelGroupLayout("p4Pending");
+  const [diffHidden, setDiffHidden] = useState(false);
   const { t } = useTranslation();
   const p4 = useP4Pick([
     "busy", "lockFiles", "connection", "createChange", "deleteChange", "deleteSelectedShelf",
@@ -380,7 +382,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
 
   return (
     <>
-      <ResizablePanelGroup {...panels} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+      <ResizablePanelGroup {...panels} disabled={diffHidden} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="265px" maxSize="68%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between border-b px-2 py-1">
@@ -390,6 +392,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
               <Button type="button" size="xs" variant={grouped ? "secondary" : "ghost"} aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>{t("p4.groupByCr")}</Button>
               <Button type="button" size="xs" variant="ghost" disabled={p4.busy} onClick={() => setCreating(true)}>
                 <PlusIcon />{t("p4.new")}</Button>
+              <PreviewToggle panel="p4-diff" hidden={diffHidden} onToggle={() => setDiffHidden(!diffHidden)} />
             </div>
             <div className="flex items-center gap-1 border-b p-2">
               <input type="search" className="min-w-0 flex-1 rounded border px-2 py-1 text-xs"
@@ -597,8 +600,8 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
             </div>
           </div>
         </ResizablePanel>
-        <ResizableHandle />
-        <ResizablePanel id="p4-diff" defaultSize="58%" minSize="30%">
+        <ResizableHandle hidden={diffHidden} />
+        <ResizablePanel id="p4-diff" hidden={diffHidden} defaultSize="58%" minSize="30%">
           {needsShelf && selectedShelf?.status === "error" ? (
             <ShelfReadError message={selectedShelf.message} retry={() => void loadPendingShelf(p4.selectedChange, true)} />
           ) : (

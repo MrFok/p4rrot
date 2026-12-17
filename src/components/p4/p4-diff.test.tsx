@@ -50,6 +50,31 @@ it("shows the workspace preview status in the current app language", async () =>
   }
 });
 
+it("copies the full selected pending path even when the diff has a shorter label", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  setLanguagePreference("en");
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const path = "//depot/project/src/file.ts";
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    await act(async () => root.render(<TooltipProvider><P4Diff
+      fileSource={{ kind: "opened", path }}
+      diff={{ path: "src/file.ts", oldPath: null, binary: false, truncated: false, lines: [] }}
+      loading={false}
+      empty="None"
+    /></TooltipProvider>));
+    const copy = node.querySelector<HTMLButtonElement>('[aria-label="Copy path"]')!;
+    expect(copy.textContent).toBe("file.ts");
+    await act(async () => copy.click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(path);
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+    await act(async () => root.unmount());
+  }
+});
+
 it("distinguishes identical, truncated, image and binary previews", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   setLanguagePreference("en");

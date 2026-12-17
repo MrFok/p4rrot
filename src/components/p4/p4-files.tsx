@@ -25,7 +25,7 @@ import {
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { HoverTip } from "@/components/ui/tooltip";
+import { PreviewPath, PreviewToggle } from "./p4-preview-controls";
 import { FileTreeSkeleton } from "@/components/skeletons";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { sameRepoPath, normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
@@ -38,12 +38,15 @@ import { useWorkspaceSearch } from "./use-workspace-search";
 import { Button } from "@/components/ui/button";
 import { useFileQuery } from "@/lib/use-file-query";
 import { useP4Pick } from "@/state/p4-context";
+import { useWorkspaceSelect } from "@/state/workspace-context";
 import type { P4Connection, P4DirEntry, P4EntryStatus, P4StatusFlags } from "@/types/p4";
 
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
 
 export function P4Files({ children }: { children?: ReactNode }) {
   const panels = usePanelGroupLayout("p4Files");
+  const [previewHidden, setPreviewHidden] = useState(false);
+  const collapsed = !children && previewHidden;
   const { t } = useTranslation();
   const p4 = useP4Pick([
     "setView", "busy", "connection", "fileAction", "filesEpoch", "listDepot",
@@ -114,6 +117,7 @@ export function P4Files({ children }: { children?: ReactNode }) {
     setMode(mode);
     setQuery("");
     if (historyPath) {
+      setPreviewHidden(false);
       setSelected(historyPath);
       setSelectedIsFile(true);
       setFileView("history");
@@ -255,7 +259,7 @@ export function P4Files({ children }: { children?: ReactNode }) {
         setReveal({ id: ++revealId.current, mode: "workspace", path, dir: false });
       }} /> : null}
       {operation ? <P4OperationDialog key={`${connectionKey}:${operation.kind}:${operation.path}`} operation={operation.kind} path={operation.path} depot={operation.depot} onClose={() => setOperation(null)} /> : null}
-      <ResizablePanelGroup {...panels} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+      <ResizablePanelGroup {...panels} disabled={collapsed} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-tree" defaultSize="23%" minSize="185px" maxSize="38%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <FileTreeFilter
@@ -263,7 +267,10 @@ export function P4Files({ children }: { children?: ReactNode }) {
             query={query}
             onQuery={setQuery}
             placeholder={mode === "depot" ? t("p4.nameOrDepotname") : t("p4.filterFiles")}
-            leading={<TreeMode mode={mode} onMode={setMode} />}
+            leading={<>
+              <TreeMode mode={mode} onMode={setMode} />
+              {!children && <PreviewToggle panel="p4-file-main" hidden={collapsed} onToggle={() => setPreviewHidden(!collapsed)} />}
+            </>}
           />
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden py-1">
             {root ? (
@@ -361,16 +368,13 @@ export function P4Files({ children }: { children?: ReactNode }) {
           </div>
         </div>
       </ResizablePanel>
-      <ResizableHandle />
-      <ResizablePanel id="p4-file-main" defaultSize="77%" minSize="60%">
+      <ResizableHandle hidden={collapsed} />
+      <ResizablePanel id="p4-file-main" hidden={collapsed} defaultSize="77%" minSize="60%">
         <div className="absolute inset-0 flex min-h-0 flex-col">
           {children ?? <>
             <div className="flex h-10 shrink-0 items-center gap-3 border-b px-3">
-              <HoverTip label={selected ? shownPath(mode, root, selected) : ""}>
-                <div className="min-w-0 flex-1 truncate font-mono text-xs">
-                  {selected ? shownPath(mode, root, selected) : t("p4.selectAFileOrFolder")}
-                </div>
-              </HoverTip>
+              {selected ? <PreviewPath path={selected} /> :
+                <span className="truncate text-[13px] text-muted-foreground">{t("p4.selectAFileOrFolder")}</span>}
               {selected && selectedIsFile ? <SegmentedControl label={t("p4.history.view")} value={fileView}
                 onChange={setFileView}
                 options={[{value:"file",label:t("git-files.file")},{value:"history",label:t("git-files.history")}]} /> : null}
@@ -563,26 +567,21 @@ function TreeMode({
   onMode: (mode: "workspace" | "depot") => void;
 }) {
   useTranslation();
+  const order = useWorkspaceSelect(state => state.prefs.p4TreeOrder);
+  const workspace = { value: "workspace", label: t("p4.workspace") } as const;
+  const depot = { value: "depot", label: t("p4.depot") } as const;
   return (
     <SegmentedControl
       label={t("p4.fileTree")}
       value={mode}
       onChange={onMode}
-      options={[
-        { value: "workspace", label: t("p4.workspace") },
-        { value: "depot", label: t("p4.depot") },
-      ]}
+      options={order === "workspaceFirst" ? [workspace, depot] : [depot, workspace]}
     />
   );
 }
 
 function depotPath(relative: string) {
   return relative ? `//${relative}` : "";
-}
-
-function shownPath(mode: "workspace" | "depot", root: string, path: string) {
-  if (mode === "depot" || path.startsWith("//")) return path;
-  return relativeToRoot(root, path) || path;
 }
 
 type TreeReveal = {
