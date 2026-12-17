@@ -187,3 +187,13 @@ describe("automatic Perforce resolve preference", () => {
     expect(normalizePrefs({ p4AutoResolveAfterSync: false }).p4AutoResolveAfterSync).toBe(false);
   });
 });
+
+it("normalizes legacy and serialized code font preferences", () => {
+  expect(normalizePrefs({})).toMatchObject({ codeFontFamily: "", codeFontSize: 12 });
+  expect(defaultPrefs).toMatchObject({ codeFontFamily: "", codeFontSize: 12 });
+  for (const [codeFontSize, expected] of [[-1, 11], [999, 18], [13.5, 14], [NaN, 12]]) {
+    const saved = JSON.stringify({ codeFontFamily: " Fira Code ", codeFontSize });
+    expect(normalizePrefs(JSON.parse(saved))).toMatchObject({ codeFontFamily: "Fira Code", codeFontSize: expected });
+  }
+  expect(normalizePrefs({ codeFontFamily: "bad;name" }).codeFontFamily).toBe("");
+});

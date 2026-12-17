@@ -91,6 +91,15 @@
       "diff_tool": "Diff tool",
       "merge_tool": "Merge tool",
       "refresh_in_the_background": "Refresh in the background",
+      "codeFont": {
+        "title": "Code font",
+        "family": "Font family",
+        "default": "Default monospace",
+        "custom": "Custom",
+        "name": "Custom font family",
+        "size": "Font size",
+        "reset": "Reset"
+      },
       "appearance": "Appearance",
       "theme": "Theme",
       "external_editor": "External Editor",

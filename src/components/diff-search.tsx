@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/tooltip";
+import { useCodeFont } from "@/lib/code-font";
 import { findText, type TextMatch } from "@/lib/text-search";
 import { formatCombo, isComposingKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
@@ -136,6 +137,7 @@ function SearchAction({ label, pressed, disabled, onClick, children }: {label: s
 /** Editable merge results use native text selection without changing their contents. */
 export function DiffSearchSelection({ editor, text }: {editor: RefObject<HTMLTextAreaElement | null>; text: string}) {
   const search = useDiffSearch();
+  const { rowHeight } = useCodeFont();
   const { line, start, end } = search?.active ?? {};
   useLayoutEffect(() => {
     const node = editor.current;
@@ -143,7 +145,7 @@ export function DiffSearchSelection({ editor, text }: {editor: RefObject<HTMLTex
     const lines = text.split("\n");
     const offset = lines.slice(0, line).reduce((sum, textLine) => sum + textLine.length + 1, 0);
     node.setSelectionRange(offset + start, offset + end);
-    node.scrollTo({top: Math.max(0, line * 20 - node.clientHeight / 2)});
-  }, [editor, line, start, end, text, search?.navigationId]);
+    node.scrollTo({top: Math.max(0, line * (Number.parseFloat(getComputedStyle(node).lineHeight) || rowHeight) - node.clientHeight / 2)});
+  }, [editor, rowHeight, line, start, end, text, search?.navigationId]);
   return null;
 }

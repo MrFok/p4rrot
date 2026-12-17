@@ -42,6 +42,13 @@ pub struct PanelLayouts {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPrefs {
+    #[serde(default, deserialize_with = "code_font_family")]
+    pub code_font_family: String,
+    #[serde(
+        default = "default_code_font_size",
+        deserialize_with = "code_font_size"
+    )]
+    pub code_font_size: u8,
     #[serde(default)]
     pub language: LanguagePreference,
     #[serde(default)]
@@ -143,6 +150,32 @@ pub enum LanguagePreference {
     System,
 }
 
+fn default_code_font_size() -> u8 {
+    12
+}
+
+fn code_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_f64()
+        .map(|size| size.clamp(11.0, 18.0).round() as u8)
+        .unwrap_or_else(default_code_font_size))
+}
+
+fn code_font_family<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let family = value.as_str().unwrap_or_default().trim();
+    Ok(
+        if family
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._-".contains(c))
+        {
+            family.chars().take(100).collect()
+        } else {
+            String::new()
+        },
+    )
+}
+
 fn default_p4_refresh_minutes() -> u32 {
     60
 }
@@ -178,6 +211,8 @@ fn default_p4_sidebar_order() -> Vec<String> {
 impl Default for AppPrefs {
     fn default() -> Self {
         Self {
+            code_font_family: String::new(),
+            code_font_size: default_code_font_size(),
             language: LanguagePreference::default(),
             http_proxy: crate::network::HttpProxy::default(),
             git_avatar_provider: GitAvatarProvider::default(),
@@ -316,6 +351,21 @@ mod tests {
         let path = directory.path().join("prefs.json");
         fs::write(&path, [0xff, 0xfe]).unwrap();
         assert!(load_prefs_file(&path).is_err());
+    }
+
+    #[test]
+    fn code_font_preferences() {
+        let legacy: AppPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.code_font_size, 12);
+        assert_eq!(AppPrefs::default().code_font_size, 12);
+        assert!(legacy.code_font_family.is_empty());
+        for (size, expected) in [("-1", 11), ("999", 18), ("13.5", 14), ("null", 12)] {
+            let json = format!(r#"{{"codeFontFamily":" Fira Code ","codeFontSize":{size}}}"#);
+            let prefs: AppPrefs = serde_json::from_str(&json).unwrap();
+            let saved = serde_json::to_value(prefs).unwrap();
+            assert_eq!(saved["codeFontSize"], expected);
+            assert_eq!(saved["codeFontFamily"], "Fira Code");
+        }
     }
 
     #[test]

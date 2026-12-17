@@ -39,7 +39,8 @@ import { errorMessage, gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
 import { loadSettingsData } from "@/lib/settings-data";
 import { createSettingsWriter } from "@/lib/settings-writes";
-import { AUTO_FETCH_CHOICES, normalizePrefs } from "@/lib/prefs";
+import { codeFontStyle } from "@/lib/code-font";
+import { AUTO_FETCH_CHOICES, defaultPrefs, normalizeCodeFontFamily, normalizePrefs } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
 import type { AppPrefs, TerminalOption } from "@/types/git";
 import { t, type LanguagePreference , useTranslation} from "@/i18n";
@@ -227,6 +228,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                   />
                 </FieldGroup>
                 <DiagnosticsSettings />
+                {loaded && <CodeFontSettings prefs={prefs} save={persistPrefs} />}
                 <FieldGroup title={t("desktop.settingsDialog.external_editor")}>
                   <AppPicker
                     id="editor-app"
@@ -356,6 +358,49 @@ function SupportGroup({
       )}
     </>
   );
+}
+
+const codeFonts = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Fira Code"];
+
+function CodeFontSettings({ prefs, save }: { prefs: AppPrefs; save: (patch: Partial<AppPrefs>) => Promise<boolean> }) {
+  const { t } = useTranslation();
+  const [family, setFamily] = useState(prefs.codeFontFamily);
+  const [size, setSize] = useState(prefs.codeFontSize);
+  const [custom, setCustom] = useState(Boolean(family) && !codeFonts.includes(family));
+  const codeFontFamily = normalizeCodeFontFamily(family);
+  return <FieldGroup title={t("desktop.settingsDialog.codeFont.title")}>
+    <div className="grid grid-cols-[1fr_7rem] gap-3">
+      <SelectField id="code-font-family" label={t("desktop.settingsDialog.codeFont.family")}
+        value={custom ? "custom" : family || "default"}
+        options={[
+          { id: "default", label: t("desktop.settingsDialog.codeFont.default") },
+          ...codeFonts.map(id => ({ id, label: id })),
+          { id: "custom", label: t("desktop.settingsDialog.codeFont.custom") },
+        ]}
+        onChange={id => {
+          setCustom(id === "custom");
+          if (id === "custom") return;
+          const value = id === "default" ? "" : id;
+          setFamily(value);
+          void save({ codeFontFamily: value });
+        }} />
+      <SelectField id="code-font-size" label={t("desktop.settingsDialog.codeFont.size")} value={String(size)}
+        options={Array.from({ length: 8 }, (_, i) => ({ id: String(i + 11), label: `${i + 11}px` }))}
+        onChange={id => { setSize(Number(id)); void save({ codeFontSize: Number(id) }); }} />
+    </div>
+    {custom && <Input aria-label={t("desktop.settingsDialog.codeFont.name")} maxLength={100} value={family}
+      onChange={event => setFamily(event.target.value)}
+      onBlur={() => { setFamily(codeFontFamily); void save({ codeFontFamily }); }} />}
+    <div className="flex items-center gap-2">
+      <code className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1" style={codeFontStyle({ codeFontFamily, codeFontSize: size })}>{"const sum = (a, b) => a + b;"}</code>
+      <Button type="button" variant="outline" size="sm" onClick={() => {
+        setCustom(false);
+        setFamily(defaultPrefs.codeFontFamily);
+        setSize(defaultPrefs.codeFontSize);
+        void save({ codeFontFamily: defaultPrefs.codeFontFamily, codeFontSize: defaultPrefs.codeFontSize });
+      }}>{t("desktop.settingsDialog.codeFont.reset")}</Button>
+    </div>
+  </FieldGroup>;
 }
 
 function FieldGroup({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {

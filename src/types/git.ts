@@ -312,6 +312,8 @@ export interface ToolConfig {
 }
 
 export interface AppPrefs {
+  codeFontFamily: string;
+  codeFontSize: number;
   language: "system" | "en" | "zh-CN";
   httpProxy: { mode: "none" | "system" | "manual"; url: string };
   gitAvatarProvider: import("@/lib/avatar").GitAvatarProvider;
