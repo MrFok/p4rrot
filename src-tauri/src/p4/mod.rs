@@ -209,6 +209,19 @@ fn check_competing_edits(connection: &P4Connection) {
         }
     };
 
+    let check_revisions = |have| {
+        for (directory, depot) in [("resolve", false), ("//depot/resolve", true)] {
+            let rows = listing_status(connection, directory, depot).unwrap();
+            let row = rows
+                .iter()
+                .find(|row| row.path.ends_with("manual.txt"))
+                .unwrap();
+            assert_eq!(row.flags.have_rev, Some(have));
+            assert_eq!(row.flags.head_rev, Some(2));
+            assert_eq!(row.flags.stale, have < 2);
+        }
+    };
+    check_revisions(1);
     let synced = sync(connection, &[scope.into()], false, |_| {}).unwrap();
     assert!(!synced.output.failed);
     check_pending(true);
@@ -277,6 +290,7 @@ fn check_competing_edits(connection: &P4Connection) {
     resolve_accept(connection, binary, "theirs").unwrap();
     assert_eq!(fs::read(folder.join("data.bin")).unwrap(), [0, 3, 255]);
     check_pending(false);
+    check_revisions(2);
     assert!(review::run(connection, &["-ztag", "resolve", "-n", scope])
         .unwrap()
         .trim()
