@@ -107,6 +107,7 @@ async function seedWorkspace() {
   asPeer(["edit", "partial/exclusive.txt"]);
   env.P4RROT_TEST_PEER_SHELF = remoteId;
 
+  p4(["configure", "set", "security=3"]);
   return setPassword();
 }
 
