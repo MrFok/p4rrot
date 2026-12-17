@@ -45,6 +45,7 @@ import type {
   P4SwitchRequest,
   P4WorkspaceSettings,
   P4ChangePage,
+  P4JobEdit,
   P4Changelist,
   P4Connection,
   P4DirEntry,
@@ -125,9 +126,9 @@ interface P4ContextValue {
   selectFile: (depotPath: string | null, shelved?: boolean, changeId?: string) => void;
   submitSelected: () => Promise<void>;
   saveSelected: () => Promise<void>;
-  submitChange: (changeId: string, description: string) => Promise<boolean>;
-  submitShelf: (changeId: string, description: string) => Promise<boolean>;
-  saveChange: (changeId: string, description: string) => Promise<boolean>;
+  submitChange: (changeId: string, description: string, jobs?: P4JobEdit) => Promise<boolean>;
+  submitShelf: (changeId: string, description: string, jobs?: P4JobEdit) => Promise<boolean>;
+  saveChange: (changeId: string, description: string, jobs?: P4JobEdit) => Promise<boolean>;
   createChange: (description: string) => Promise<boolean>;
   deleteChange: (changeId: string) => Promise<boolean>;
   renameFile: (source: string, destination: string) => Promise<boolean>;
@@ -725,7 +726,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [reloadPending]);
 
-  const submitChange = useCallback(async (changeId: string, description: string) => {
+  const submitChange = useCallback(async (changeId: string, description: string, jobs?: P4JobEdit) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
@@ -733,7 +734,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const id = beginActivity(t("p4.submitting"), changeId);
     try {
       await guard(current.connection, () =>
-        p4Api.submit(current.connection, changeId, description),
+        p4Api.submit(current.connection, changeId, description, jobs),
       );
       toast.success(t("p4.submitted"));
       await refreshAfterMutation(current, current.selectedChange === changeId ? "default" : undefined);
@@ -749,14 +750,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
 
-  const submitShelf = useCallback(async (changeId:string, description:string) => {
+  const submitShelf = useCallback(async (changeId: string, description: string, jobs?: P4JobEdit) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
     if (!release) return false;
     const id = beginActivity(t("p4.submitting"), changeId);
     try {
-      await guard(current.connection, () => p4Api.submitShelf(current.connection, changeId, description));
+      await guard(current.connection, () => p4Api.submitShelf(current.connection, changeId, description, jobs));
       toast.success(t("p4.submitted"));
       await refreshAfterMutation(current, current.selectedChange === changeId ? "default" : undefined);
       return true;
@@ -764,7 +765,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     finally {endActivity(id);release();}
   }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
 
-  const saveChange = useCallback(async (changeId: string, description: string) => {
+  const saveChange = useCallback(async (changeId: string, description: string, jobs?: P4JobEdit) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const descriptionAtStart = pendingChangeDescription(current, changeId);
@@ -773,12 +774,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const id = beginActivity(t("p4.savingChangelist"), changeId);
     try {
       const saved = await guard(current.connection, () =>
-        p4Api.saveChange(current.connection, changeId, description),
+        p4Api.saveChange(current.connection, changeId, description, jobs),
       );
       updateSession(current.tabId, (latest) => sameP4Connection(latest.connection, current.connection)
         ? savePendingDescription(latest, changeId, description, descriptionAtStart)
         : latest);
-      toast.success(changeId === "default" ? t("p4.createdChange", { id: saved }) : t("p4.descriptionSaved"));
+      toast.success(changeId === "default" ? t("p4.createdChange", { id: saved }) : t(jobs ? "p4.jobs.saved" : "p4.descriptionSaved"));
       await refreshAfterMutation(current, current.selectedChange === changeId ? saved : undefined);
       return true;
     } catch (caught) {
