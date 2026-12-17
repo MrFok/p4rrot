@@ -986,10 +986,24 @@ fn validate_shelf_submission(connection: &P4Connection, change: &P4Changelist) -
     Ok(())
 }
 
-pub fn shelve(connection: &P4Connection, change_id: &str, files: &[String]) -> AppResult<()> {
+fn shelve_args(id: String, force: bool) -> Vec<String> {
+    let mut args = vec!["shelve".to_string()];
+    if force {
+        args.push("-f".into());
+    }
+    args.extend(["-c".into(), id]);
+    args
+}
+
+pub fn shelve(
+    connection: &P4Connection,
+    change_id: &str,
+    files: &[String],
+    force: bool,
+) -> AppResult<()> {
     let id = require_numbered(change_id)?;
     let env = env_for(connection);
-    let mut args = vec!["shelve".to_string(), "-f".into(), "-c".into(), id];
+    let mut args = shelve_args(id, force);
     args.extend(
         files
             .iter()
@@ -2316,6 +2330,12 @@ fn first_text(preferred: Option<&String>, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shelving_requires_explicit_force_to_replace_files() {
+        assert_eq!(super::shelve_args("7".into(), false), ["shelve", "-c", "7"]);
+        assert_eq!(super::shelve_args("7".into(), true), ["shelve", "-f", "-c", "7"]);
+    }
+
     use crate::repository_detection::{pick_closer, RepoDetection};
     #[test]
     fn pending_lists_every_shelf_without_reading_its_files() {

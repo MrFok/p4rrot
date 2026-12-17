@@ -320,3 +320,31 @@ it("checks out only the selected file and ignores checkout without a selection",
   await act(async () => requestWorkspaceAction("checkout"));
   expect(actions.fileAction).toHaveBeenCalledExactlyOnceWith("edit", ["/workspace/output.tmp"]);
 });
+
+it("excludes recursive delete from the workspace root menu", async () => {
+  await render();
+  await act(async () => rows("/workspace")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles:true, button:2 })));
+  const menu = document.querySelector('[role="menu"]');
+  expect(menu).not.toBeNull();
+  expect(menu?.textContent).not.toContain("Mark for delete");
+  expect(actions.fileAction).not.toHaveBeenCalled();
+});
+
+it("requires confirmation for the recursive path and cancels without deleting", async () => {
+  await render();
+  async function mark(path: string) {
+    await act(async () => rows(path)[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles:true, button:2 })));
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === "Mark for delete")!;
+    await act(async () => item.click());
+  }
+  const dialogButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(el => el.textContent === label)!;
+  await mark("/workspace/cache");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("/workspace/cache/...");
+  await act(async () => dialogButton("Cancel").click());
+  expect(actions.fileAction).not.toHaveBeenCalled();
+  await mark("/workspace/cache");
+  await act(async () => dialogButton("Mark for delete").click());
+  expect(actions.fileAction).toHaveBeenCalledWith("delete", ["/workspace/cache/..."]);
+  await mark("/workspace/output.tmp");
+  expect(actions.fileAction).toHaveBeenLastCalledWith("delete", ["/workspace/output.tmp"]);
+});

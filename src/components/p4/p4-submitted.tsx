@@ -344,7 +344,7 @@ export function P4Submitted({history, historyScope, layout = "columns"}: {histor
                         }}>
                           <DownloadIcon />{t("p4.getLatest")}
                         </ContextMenuItem>
-                        <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget(historyScope ? {path:historyScope,recursive:true,revision:change.id} : {changeId:change.id,revision:change.id})}><HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
+                        <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget(historyScope ? {path:historyScope,recursive:true,changelist:change.id} : {changeId:change.id,revision:change.id})}><HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
                       </ContextMenuContent>
                     </ContextMenu>
                   );

@@ -38,3 +38,30 @@ it("reads an expanded shelf on demand, exposes failures and retries the affected
     await act(async () => root.unmount());
   }
 });
+
+it.each([false, true])("isolates stream deletion when enabled is %s", async enabled => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  setLanguagePreference("en");
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const onDelete = vi.fn(), remove = vi.fn();
+  const detail = { id: "241", user: "", client: "", description: "", status: "pending", time: 0,
+    files: [], shelved: true, shelvedStream: { path: "//streams/main", baseChange: "7" } };
+  try {
+    await act(async () => root.render(<PendingShelfGroup id="241" exists open busy={false} shelf={{status:"ready",detail}}
+      load={vi.fn()} onToggle={vi.fn()} onStream={vi.fn()} onUnshelve={vi.fn()} onDelete={onDelete}
+      onDeleteStream={enabled ? remove : undefined}>Files</PendingShelfGroup>));
+    await act(async () => el.querySelectorAll("button")[1].dispatchEvent(new MouseEvent("contextmenu", { bubbles:true, button:2 })));
+    const item = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+    if (enabled) await act(async () => item.click());
+    else expect(item).toBeNull();
+    expect(remove).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(onDelete).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});

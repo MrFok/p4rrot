@@ -79,6 +79,8 @@
   "chooseRevision": "Choose revision…",
   "checkOut": "Check out",
   "markForAdd": "Mark for add",
+  "deleteFolderWarning": "p4 delete recursively marks eligible files for deletion and immediately removes their local workspace copies before you submit.",
+  "overwriteShelfWarning": "Shelving will overwrite existing shelved versions of matching files in changelist(s) {{ids}}. Continue?",
   "markForDelete": "Mark for delete",
   "showIn": "Show in",
   "depot": "Depot",

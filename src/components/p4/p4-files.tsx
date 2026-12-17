@@ -26,7 +26,8 @@ import {
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { HoverTip } from "@/components/ui/tooltip";
 import { FileTreeSkeleton } from "@/components/skeletons";
-import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { sameRepoPath, normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
 import { notifyP4Error } from "@/lib/p4-output-notice";
 import { errorMessage, gitApi, isCancelled } from "@/lib/git";
 import { joinRoot, type SearchNode } from "@/lib/file-search";
@@ -46,6 +47,7 @@ export function P4Files({ children }: { children?: ReactNode }) {
     "setView", "busy", "connection", "fileAction", "filesEpoch", "listDepot",
     "listDir", "openClean", "openIntegration", "reconcile", "sync",
   ]);
+  const [deletion, setDeletion] = useState<{ path: string; connectionKey: string } | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
   const [operation, setOperation] = useState<{ kind: P4OperationKind; path: string; depot: boolean } | null>(null);
   const root = p4.connection?.root ?? "";
@@ -199,7 +201,10 @@ export function P4Files({ children }: { children?: ReactNode }) {
             <ArrowRightLeftIcon />{t("p4.move.title")}
           </ContextMenuItem>
         ) : null}
-        <ContextMenuItem disabled={p4.busy} onClick={() => void p4.fileAction("delete", [path])}>
+        <ContextMenuItem disabled={p4.busy || (entry.dir && sameRepoPath(root, entry.path))} onClick={() => {
+          if (entry.dir) setDeletion({ path, connectionKey });
+          else void p4.fileAction("delete", [path]);
+        }}>
           <Trash2Icon />{t("p4.markForDelete")}</ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuSub>
@@ -223,6 +228,22 @@ export function P4Files({ children }: { children?: ReactNode }) {
 
   return (
     <>
+      {deletion?.connectionKey === connectionKey && <Dialog open onOpenChange={open => !open && setDeletion(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("p4.markForDelete")}</DialogTitle>
+            <DialogDescription>{t("p4.deleteFolderWarning")}</DialogDescription>
+          </DialogHeader>
+          <code className="break-all">{deletion.path}</code>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setDeletion(null)}>{t("common.cancel")}</Button>
+            <Button variant="destructive" disabled={p4.busy} onClick={() => {
+              setDeletion(null);
+              void p4.fileAction("delete", [deletion.path]);
+            }}>{t("p4.markForDelete")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
       {moving ? <P4MoveDialog key={`${connectionKey}:${moving}`} source={moving} onClose={() => setMoving(null)} onMoved={(destination) => {
         const path = joinRoot(root, pathsIgnoreCase() ? destination.replace(/\\/g, "/") : destination);
         setQuery("");

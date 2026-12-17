@@ -187,8 +187,8 @@ export const p4Api = {
     call<void>("p4_revert", { connection, files, wipe: wipe ?? null }),
   revertUnchanged: (connection: P4Connection, scope: {changeId?:string; paths?:string[]} = {}) => call<void>("p4_revert_unchanged", { connection, changeId:scope.changeId ?? null, paths:scope.paths ?? [] }),
   submitShelf: (connection: P4Connection, changeId: string, description: string) => call<void>("p4_submit_shelf", {connection, changeId, description}),
-  shelve: (connection: P4Connection, changeId: string, files?: string[]) =>
-    call<void>("p4_shelve", { connection, changeId, files: files ?? null }),
+  shelve: (connection: P4Connection, changeId: string, files?: string[], force = false) =>
+    call<void>("p4_shelve", { connection, changeId, files: files ?? null, force }),
   deleteShelf: (connection: P4Connection, changeId: string) =>
     call<void>("p4_delete_shelf", { connection, changeId }),
   manualResolveView: (connection: P4Connection, path: string) =>

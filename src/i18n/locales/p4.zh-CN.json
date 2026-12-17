@@ -79,6 +79,8 @@
   "chooseRevision": "选择版本…",
   "checkOut": "签出",
   "markForAdd": "标记为添加",
+  "deleteFolderWarning": "p4 delete 将递归标记符合条件的文件以供删除，并在提交前立即移除工作区中的本地副本。",
+  "overwriteShelfWarning": "搁置将覆盖更改列表 {{ids}} 中同名文件的现有搁置版本。是否继续？",
   "markForDelete": "标记为删除",
   "showIn": "显示位置",
   "depot": "版本库",

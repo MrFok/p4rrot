@@ -49,9 +49,10 @@ pub(crate) async fn p4_shelve(
     connection: p4::P4Connection,
     change_id: String,
     files: Option<Vec<String>>,
+    force: Option<bool>,
 ) -> AppResult<()> {
     let files = files.unwrap_or_default();
-    blocking(move || p4::shelve(&connection, &change_id, &files)).await
+    blocking(move || p4::shelve(&connection, &change_id, &files, force.unwrap_or(false))).await
 }
 
 #[tauri::command]

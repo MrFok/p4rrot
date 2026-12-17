@@ -82,3 +82,15 @@ it("cancels its own revision request while preserving the selected targets and r
   expect((document.querySelector('input[aria-label="Revision"]') as HTMLInputElement).value).toBe("4");
   expect(button("Get revision").disabled).toBe(false);
 });
+
+it("previews and syncs the folder snapshot at a history changelist", async () => {
+  await render({path:"//depot/docs", recursive:true, changelist:"42"});
+  for (const label of ["Preview", "Get revision"]) {
+    await click(label);
+    expect(actions.getRevision).toHaveBeenLastCalledWith(expect.objectContaining({
+      targets:[{path:"//depot/docs",recursive:true}], mode:"changelist", value:"42",
+      changelistFilesOnly:false, preview:label === "Preview",
+    }), expect.any(Function));
+  }
+  expect(actions.revisionTargets).not.toHaveBeenCalled();
+});
