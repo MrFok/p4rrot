@@ -1,5 +1,6 @@
 name: Website
 
+# Inherited upstream publishing is disabled on this fork. Manual dispatch only.
 on:
   workflow_call:
     inputs:
@@ -28,9 +29,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy
-    if: >-
-      github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -118,9 +117,7 @@ jobs:
   index:
     name: Submit sitemap
     needs: deploy
-    if: >-
-      github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

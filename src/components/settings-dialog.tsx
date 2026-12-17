@@ -1,3 +1,4 @@
+import { DiagnosticsSettings } from "./diagnostics-settings";
 import { saveShortcuts } from "@/lib/p4-shortcuts";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -225,6 +226,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                     }}
                   />
                 </FieldGroup>
+                <DiagnosticsSettings />
                 <FieldGroup title={t("desktop.settingsDialog.external_editor")}>
                   <AppPicker
                     id="editor-app"

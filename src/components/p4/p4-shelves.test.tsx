@@ -10,14 +10,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 import type { P4Changelist } from "@/types/p4";
 
-const calls = vi.hoisted(() => ({listShelves:vi.fn(),shelfDetail:vi.fn(),shelfDiff:vi.fn(),listUsers:vi.fn(),listClients:vi.fn(),previewUnshelve:vi.fn(),restoreShelf:vi.fn(),placeFiles:vi.fn(),selectFile:vi.fn(),setView:vi.fn(),closed:vi.fn()}));
+const calls = vi.hoisted(() => ({revisionDiff:vi.fn(),listShelves:vi.fn(),shelfDetail:vi.fn(),shelfDiff:vi.fn(),listUsers:vi.fn(),listClients:vi.fn(),previewUnshelve:vi.fn(),restoreShelf:vi.fn(),placeFiles:vi.fn(),selectFile:vi.fn(),setView:vi.fn(),closed:vi.fn()}));
 vi.mock("@/state/p4-context", () => {
   const model = () => ({...calls,connection:{root:"/workspace",port:"example:1666",user:"alice",client:"main",stream:"//project/dev"},selectedChange:"default",busy:false,
     pending:[{...shelf,id:"default",shelved:false,files:[]},{...shelf,files:[]}],pendingShelves:{[shelf.id]:{status:"ready",detail:shelf}}});
   return {useP4:model, useP4Pick:model};
 });
 vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({p4PendingExpanded:{"/workspace":["change:120","shelf:120"]}})}));
-vi.mock("@/components/p4/p4-diff", () => ({P4Diff:() => <div>Diff</div>}));
+vi.mock("@/components/p4/p4-diff", () => ({P4Diff:({loading,error,onRetry}:{loading:boolean;error?:string;onRetry?:()=>void}) =>
+  loading ? <div>Reading diff</div> : error ? <button onClick={onRetry}>{error}</button> : <div>Diff</div>}));
 vi.mock("@/components/p4/p4-stream-work", () => ({P4StreamDiffDialog:() => null}));
 vi.mock("@/components/ui/resizable", () => ({ResizablePanelGroup:({children}:{children:ReactNode}) => <div>{children}</div>,ResizablePanel:({children}:{children:ReactNode}) => <div>{children}</div>,ResizableHandle:() => null}));
 vi.mock("@/components/p4/p4-filter-menu", () => ({withCurrent:(options:string[],current:string) => [...new Set([...options,current])],P4FilterMenu:({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}><option value="">All</option><option value="alice">alice</option><option value="main">main</option></select>}));
@@ -40,6 +41,49 @@ beforeEach(() => {
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
 afterEach(async () => {await act(async () => root.unmount());container.remove();});
+
+it("retries failed shelf lists and diffs and invalidates the same shelf on reselection", async () => {
+  calls.listShelves.mockRejectedValueOnce(new Error("List failed"));
+  calls.shelfDiff.mockRejectedValueOnce(new Error("Read failed"));
+  await render();
+  expect(container.textContent).not.toContain("No shelves found");
+  await click("Retry");
+  const select = () => act(async () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+  await select();
+  await click("Read failed");
+  expect(calls.shelfDiff).toHaveBeenCalledTimes(2);
+  calls.shelfDiff.mockReturnValueOnce(new Promise(() => {}));
+  await select();
+  expect(container.textContent).toContain("Reading diff");
+});
+
+it("retries failed submitted lists and descriptions", async () => {
+  const history = {
+    submitted: [], selectedSubmitted: null, submittedDetail: null, submittedError: "List failed",
+    submittedUser: "", submittedClient: "", submittedHasMore: false, submittedLoading: false,
+    loadSubmitted: vi.fn(), selectSubmitted: vi.fn(), setSubmittedFilter: vi.fn(), searchSubmitted: vi.fn(),
+  };
+  await act(async () => root.render(<TooltipProvider><P4Submitted history={history} /></TooltipProvider>));
+  await click("Retry");
+  expect(history.loadSubmitted).toHaveBeenCalledWith(false);
+  await act(async () => root.render(<TooltipProvider><P4Submitted history={{...history, submitted:[shelf],
+    selectedSubmitted:shelf.id, submittedError:null, submittedDetailError:"Describe failed"}} /></TooltipProvider>));
+  await click("Retry");
+  expect(history.selectSubmitted).toHaveBeenCalledWith(shelf.id);
+});
+
+it("retries a failed submitted revision for the same file", async () => {
+  calls.revisionDiff.mockRejectedValueOnce(new Error("Revision failed")).mockResolvedValueOnce(null);
+  await act(async () => root.render(<TooltipProvider><P4Submitted history={{
+    submitted: [shelf], selectedSubmitted: shelf.id, submittedDetail: shelf,
+    submittedUser: "", submittedClient: "", submittedHasMore: false, submittedLoading: false,
+    loadSubmitted: vi.fn(), selectSubmitted: vi.fn(), setSubmittedFilter: vi.fn(), searchSubmitted: vi.fn(),
+  }} /></TooltipProvider>));
+  await click("Revision failed");
+  expect(calls.revisionDiff).toHaveBeenCalledTimes(2);
+  expect(calls.revisionDiff).toHaveBeenLastCalledWith("//depot/app.ts", "1");
+  expect(container.textContent).not.toContain("Revision failed");
+});
 
 it("renders submitted authors without a Git workspace", async () => {
   const change = { ...shelf, status: "submitted" as const, shelved: false, files: [] };

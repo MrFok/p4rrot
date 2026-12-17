@@ -86,7 +86,7 @@ export function DiagnosticsSettings() {
         case "export": {
           const destination = await save({
             title: t("desktop.diagnosticsSettings.export_local_diagnostics"),
-            defaultPath: "rebaseraven-diagnostics.zip",
+            defaultPath: "p4rrot-diagnostics.zip",
             filters: [{ name: t("desktop.diagnosticsSettings.zipArchive"), extensions: ["zip"] }],
           });
           if (!destination || !mounted.current) return;

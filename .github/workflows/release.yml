@@ -1,6 +1,7 @@
 name: Release
 run-name: Release ${{ inputs.version }} by ${{ github.actor }}
 
+# Inherited upstream publishing is disabled on this fork. Manual dispatch only.
 on:
   workflow_dispatch:
     inputs:
@@ -19,10 +20,7 @@ concurrency:
 jobs:
   validate:
     name: Validate
-    if: >-
-      github.ref == 'refs/heads/master' &&
-      github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -59,9 +57,7 @@ jobs:
   draft:
     name: Draft
     needs: validate
-    if: >-
-      github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -92,9 +88,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: [validate, draft]
-    if: >-
-      github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -190,9 +184,7 @@ jobs:
   publish:
     name: Publish
     needs: [validate, draft, build]
-    if: >-
-      github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

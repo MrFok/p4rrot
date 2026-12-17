@@ -11,6 +11,19 @@ vi.mock("@/state/workspace-context", () => ({
     select({ prefs: { diffSplit: false, diffIgnoreWhitespace: true } }),
 }));
 
+it("offers retry instead of an empty diff after a read failure", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const retry = vi.fn();
+  await act(async () => root.render(<P4Diff loading={false} diff={null} empty="No differences" error="Read failed" onRetry={retry} />));
+  expect(node.querySelector('[role="alert"]')?.textContent).toContain("Read failed");
+  expect(node.textContent).not.toContain("No differences");
+  node.querySelector("button")!.click();
+  expect(retry).toHaveBeenCalledOnce();
+  await act(async () => root.unmount());
+});
+
 it("shows the workspace preview status in the current app language", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const node = document.createElement("div");

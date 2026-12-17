@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { DiffToolbar } from "@/components/diff-toolbar";
 import { PathLabel } from "@/components/path-label";
 import { useMemo, useState } from "react";
@@ -32,6 +33,8 @@ async function copyPath(value: string) {
 export function P4Diff({
   diff: preview,
   loading: originalLoading,
+  error: readError,
+  onRetry,
   empty,
   captions,
   chrome = true,
@@ -40,6 +43,8 @@ export function P4Diff({
 }: {
   diff: P4OpenedDiff | null;
   loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   empty: string;
   captions?: [string, string];
   chrome?: boolean;
@@ -72,6 +77,14 @@ export function P4Diff({
   const sideBySide = compare ? comparisonSplit : prefs.diffSplit;
   const image = Boolean(fileSource && diff && isImagePath(diff.path));
   const frame = chrome ? "absolute inset-0" : "min-h-0 flex-1";
+  if (readError && !loading) {
+    return (
+      <div role="alert" className={cn(frame, "space-y-2 overflow-auto p-3 text-sm text-destructive")}>
+        <p>{readError}</p>
+        {onRetry && <Button variant="outline" size="sm" onClick={onRetry}>{t("common.retry")}</Button>}
+      </div>
+    );
+  }
   if (loading && !diff) {
     return (
       <div className={chrome ? "absolute inset-0" : "relative min-h-0 flex-1"}>

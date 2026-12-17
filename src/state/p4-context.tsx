@@ -26,7 +26,7 @@ import { notifyP4Error, p4SyncNotice } from "@/lib/p4-output-notice";
 import { sameRepoPath } from "@/lib/format";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { repoTabId, type RepoTab } from "@/state/session";
-import { defaultChange, fileKey, finishPendingShelf, mergeOpenedFiles, pendingChangeDescription, refreshPendingSession, savePendingDescription, sameP4Connection, showP4OperationResult, shownFile, updateP4Session, usableP4Session, type PendingShelf, type P4ResolveRequest, type P4Session as Session, type P4View } from "@/state/p4-session";
+import { defaultChange, fileKey, finishPendingShelf, mergeOpenedFiles, pendingChangeDescription, refreshPendingSession, savePendingDescription, sameP4Connection, showP4OperationResult, shownFile, updateP4Session, usableP4Session, type PendingShelf, type P4ResolveRequest, type P4Session, type P4View } from "@/state/p4-session";
 import { p4ReadRequest, pendingDiffRequest, pendingRefreshRequest, withP4Login } from "@/state/p4-requests";
 import { acquireP4Mutation, invalidateP4Session } from "@/state/p4-mutations";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
@@ -78,7 +78,11 @@ class LoginCancelled extends Error {
   }
 }
 
+type Session = P4Session & { submittedError?: string | null; submittedDetailError?: string | null };
+
 interface P4ContextValue {
+  submittedError: string | null;
+  submittedDetailError: string | null;
   offline: boolean;
   workOffline: () => void;
   reconnectAndReview: () => void;
@@ -1453,10 +1457,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
     [lockMutation, beginActivity, bumpFiles, endActivity, guard, refreshAfterMutation, report],
   );
 
+  const { submittedError = null, submittedDetailError = null }: Partial<Session> = visibleSession ?? {};
   const loadSubmitted = useCallback(
     async (more = false) => {
       const current = sessionRef.current;
       if (!current) return;
+      patch({ submittedError: null });
       const key = `${current.tabId}:list`;
       const token = nextToken(submittedTokens.current, key);
       setSubmittedBusy((busy) => new Set(busy).add(key));
@@ -1484,6 +1490,11 @@ export function P4Provider({ children }: { children: ReactNode }) {
         const submitted = more ? mergeChanges(latest.submitted, page.changes) : page.changes;
         updateSession(current.tabId, (value) => ({ ...value, submitted, submittedHasMore: page.hasMore }));
       } catch (caught) {
+        if (submittedTokens.current.get(key) !== token) return;
+        const latest = sessionRef.current;
+        if (latest?.tabId !== current.tabId || !sameP4Connection(latest.connection, current.connection) ||
+            latest.submittedUser !== current.submittedUser || latest.submittedClient !== current.submittedClient) return;
+        patch({ submittedError: p4DisplayError(caught) });
         report(caught);
       } finally {
         if (submittedTokens.current.get(key) === token) {
@@ -1491,7 +1502,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [guard, report, updateSession],
+    [guard, patch, report, updateSession],
   );
 
   const setSubmittedFilter = useCallback(
@@ -1499,6 +1510,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       if (!current || (current.submittedUser === user && current.submittedClient === client)) return;
       patch({
+        submittedDetailError: null,
         submittedUser: user,
         submittedClient: client,
         submitted: [],
@@ -1555,7 +1567,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       const current = sessionRef.current;
       if (!current) return;
       if (current.selectedSubmitted === id && current.submittedDetail?.id === id) return;
-      patch({ selectedSubmitted: id, submittedDetail: null, submittedDiffs: [] });
+      patch({ submittedDetailError: null, selectedSubmitted: id, submittedDetail: null, submittedDiffs: [] });
       const key = `${current.tabId}:detail`;
       const token = nextToken(submittedTokens.current, key);
       setSubmittedBusy((busy) => new Set(busy).add(key));
@@ -1573,7 +1585,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
         if (submittedTokens.current.get(key) !== token) return;
         const latest = cache.current.get(current.tabId);
         if (!latest || !sameP4Connection(latest.connection, current.connection) || latest.selectedSubmitted !== id) return;
-        report(caught);
+        const submittedDetailError = p4DisplayError(caught);
+        updateSession(current.tabId, (value) => ({ ...value, submittedDetailError }));
+        if (sessionRef.current?.tabId === current.tabId) report(caught);
       } finally {
         if (submittedTokens.current.get(key) === token) {
           setSubmittedBusy((busy) => withoutKey(busy, key));
@@ -1817,6 +1831,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
       diff: visibleSession?.diff ?? null,
       diffLoading,
       submitted: visibleSession?.submitted ?? [],
+      submittedError,
+      submittedDetailError,
       submittedLoading,
       submittedHasMore: visibleSession?.submittedHasMore ?? true,
       selectedSubmitted: visibleSession?.selectedSubmitted ?? null,
@@ -2000,6 +2016,8 @@ export function P4Provider({ children }: { children: ReactNode }) {
       submitSelected,
       submitChange,
       submitShelf,
+      submittedError,
+      submittedDetailError,
       submittedLoading,
       sync,
     ],

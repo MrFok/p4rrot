@@ -2606,6 +2606,10 @@ fn desktop_command_enabled(command: &str) -> bool {
         || matches!(
             command,
             "check_p4_executable"
+                | "get_diagnostic_summary"
+                | "clear_diagnostic_logs"
+                | "open_diagnostic_directory"
+                | "export_diagnostic_logs"
                 | "get_author_avatar"
                 | "list_recents"
                 | "forget_recent"
@@ -2643,6 +2647,10 @@ fn perforce_client_command_boundary() {
     for command in [
         "p4_open",
         "p4_submit",
+        "get_diagnostic_summary",
+        "clear_diagnostic_logs",
+        "open_diagnostic_directory",
+        "export_diagnostic_logs",
         "check_p4_executable",
         "save_session",
     ] {

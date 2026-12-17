@@ -29,7 +29,7 @@ it("requires disclosure confirmation before choosing or writing an unencrypted a
   expect(mocks.save).not.toHaveBeenCalled();expect(mocks.export).not.toHaveBeenCalled();
   await click("Cancel");expect(mocks.export).not.toHaveBeenCalled();
   await click("Export ZIP");await click("Continue export");
-  expect(mocks.save).toHaveBeenCalledOnce();expect(mocks.export).toHaveBeenCalledWith("/output/diagnostics.zip");
+  expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({defaultPath:"p4rrot-diagnostics.zip"}));expect(mocks.export).toHaveBeenCalledWith("/output/diagnostics.zip");
 });
 it("does not export when file selection is cancelled and requests fresh confirmation next time",async()=>{
   mocks.save.mockResolvedValue(null);
