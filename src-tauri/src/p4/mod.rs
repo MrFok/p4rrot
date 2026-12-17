@@ -242,7 +242,6 @@ fn check_competing_edits(connection: &P4Connection) {
     assert_eq!(snapshot.theirs, "incoming");
     let local = folder.join("manual.txt");
     let fingerprint = snapshot.fingerprint;
-    // Cancelling the manual editor discards the preview without applying it.
     assert_eq!(fs::read(&local).unwrap(), b"local");
     let reopened = manual_resolve_view(connection, manual).unwrap();
     assert_eq!(reopened.fingerprint, fingerprint);

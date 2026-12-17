@@ -289,7 +289,7 @@ export function ConflictTextEditor({ path = "", initialText, current, incoming, 
                 </div>
                 {segment.hunk.hasBase ? <details>
                   <summary className="cursor-pointer bg-muted/40 px-3 py-1 text-xs text-muted-foreground">{t("git-files.commonBase")}</summary>
-                  <pre className="overflow-x-auto bg-muted/30 px-3 font-mono text-[12px] leading-5 whitespace-pre text-muted-foreground"><SyntaxText path={path} text={visibleBody(segment.hunk.base) || " "} /></pre>
+                  <pre style={style} className="overflow-x-auto bg-muted/30 px-3 whitespace-pre text-muted-foreground"><SyntaxText path={path} text={visibleBody(segment.hunk.base) || " "} /></pre>
                 </details> : null}
               </div>
             ),
@@ -352,15 +352,17 @@ function FitText({
   className?: string;
   disabled?: boolean;
 }) {
+  const { style, rowHeight } = useCodeFont();
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.max(el.scrollHeight + el.offsetHeight - el.clientHeight, 20)}px`;
-  }, [value]);
+    el.style.height = `${Math.max(el.scrollHeight + el.offsetHeight - el.clientHeight, rowHeight)}px`;
+  }, [value, rowHeight, style.fontFamily]);
   return (
     <SyntaxTextarea
+      style={style}
       path={path}
       aria-label={label ?? t("git-files.mergedResult")}
       ref={ref}
@@ -377,7 +379,7 @@ function FitText({
         onChange(event.target.value);
       }}
       className={className}
-      inputClassName="block w-full resize-none overflow-x-auto overflow-y-hidden bg-transparent px-3 font-mono text-[12px] leading-5 whitespace-pre outline-none [tab-size:4]"
+      inputClassName="block w-full resize-none overflow-x-auto overflow-y-hidden bg-transparent px-3 whitespace-pre outline-none [tab-size:4]"
     />
   );
 }
