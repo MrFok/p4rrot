@@ -39,6 +39,7 @@ export const defaultPrefs: AppPrefs = {
   pullRebase: false,
   changesTree: false,
   diffSplit: false,
+  diffCompact: false,
   diffIgnoreWhitespace: false,
   autoFetchMinutes: 60,
   fetchPrune: false,
@@ -229,6 +230,7 @@ export function normalizePrefs(prefs: Partial<AppPrefs> | null | undefined): App
     pullRebase: prefs?.pullRebase === true,
     changesTree: prefs?.changesTree === true,
     diffSplit: prefs?.diffSplit === true,
+    diffCompact: prefs?.diffCompact === true,
     diffIgnoreWhitespace: prefs?.diffIgnoreWhitespace === true,
     autoFetchMinutes:
       typeof prefs?.autoFetchMinutes === "number" && prefs.autoFetchMinutes >= 0

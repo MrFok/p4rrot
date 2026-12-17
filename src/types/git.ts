@@ -330,6 +330,7 @@ export interface AppPrefs {
   changesTree: boolean;
   /** Show diffs side by side. */
   diffSplit: boolean;
+  diffCompact: boolean;
   /** Hide whitespace-only changes in diffs; line staging is off while set. */
   diffIgnoreWhitespace: boolean;
   /** Minutes between background fetches of the open repository; 0 turns them off. */

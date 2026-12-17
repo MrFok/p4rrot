@@ -76,6 +76,8 @@ pub struct AppPrefs {
     #[serde(default)]
     pub diff_split: bool,
     #[serde(default)]
+    pub diff_compact: bool,
+    #[serde(default)]
     pub diff_ignore_whitespace: bool,
     /// Minutes between background fetches; 0 turns them off.
     #[serde(default = "default_auto_fetch_minutes")]
@@ -237,6 +239,7 @@ impl Default for AppPrefs {
             pull_rebase: false,
             changes_tree: false,
             diff_split: false,
+            diff_compact: false,
             diff_ignore_whitespace: false,
             auto_fetch_minutes: default_auto_fetch_minutes(),
             fetch_prune: false,
@@ -294,6 +297,18 @@ pub fn save_prefs(app: &AppHandle, mut prefs: AppPrefs) -> AppResult<AppPrefs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_review_preserves_legacy_layout_and_whitespace_preferences() {
+        let mut prefs: AppPrefs =
+            serde_json::from_str(r#"{"diffSplit":true,"diffIgnoreWhitespace":true}"#).unwrap();
+        assert!(!prefs.diff_compact);
+        prefs.diff_compact = true;
+        let wire = serde_json::to_value(prefs).unwrap();
+        assert_eq!(wire["diffCompact"], true);
+        let restored: AppPrefs = serde_json::from_value(wire).unwrap();
+        assert!(restored.diff_split && restored.diff_compact && restored.diff_ignore_whitespace);
+    }
 
     #[test]
     fn tree_order_defaults_to_depot_and_round_trips_workspace_first() {
