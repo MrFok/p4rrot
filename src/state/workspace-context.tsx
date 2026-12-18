@@ -253,10 +253,19 @@ function useWorkspaceState() {
     void workspaceApi.savePanelLayouts(prefsRef.current.panelLayouts).catch(reportError);
   }, []);
 
-  const setDiffOptions = useCallback(async (options: { split?: boolean; ignoreWhitespace?: boolean }) => {
-    const before = prefsRef.current;
-    await updatePrefs({ ...before, diffSplit: options.split ?? before.diffSplit,
-      diffIgnoreWhitespace: options.ignoreWhitespace ?? before.diffIgnoreWhitespace });
+  const diffWrites = useRef(Promise.resolve());
+  const setDiffOptions = useCallback((options: { split?: boolean; compact?: boolean; ignoreWhitespace?: boolean }) => {
+    const write = diffWrites.current.then(async () => {
+      const before = prefsRef.current;
+      await updatePrefs({
+        ...before,
+        diffSplit: options.split ?? before.diffSplit,
+        diffCompact: options.compact ?? (options.split === undefined && before.diffCompact),
+        diffIgnoreWhitespace: options.ignoreWhitespace ?? before.diffIgnoreWhitespace,
+      });
+    });
+    diffWrites.current = write.catch(reportError);
+    return diffWrites.current;
   }, [updatePrefs]);
 
   return {

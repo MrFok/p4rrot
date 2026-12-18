@@ -1,4 +1,31 @@
 {
+  "diffDefaults": {
+    "title": "差异视图默认设置",
+    "layout": "布局",
+    "unified": "统一视图"
+  },
+  "shortcutSettings": {
+    "nav": "快捷键",
+    "title": "键盘快捷键",
+    "edit": "编辑快捷键",
+    "search": "搜索命令或快捷键",
+    "empty": "没有匹配的快捷键",
+    "record": "为“{{command}}”录制快捷键",
+    "press": "请按键 · 按 Esc 取消",
+    "reset": "重置“{{command}}”的快捷键",
+    "restore": "全部重置",
+    "restored": "已恢复默认快捷键",
+    "invalid": "请按 Ctrl 或 Cmd 加字母或数字，或按功能键（F1–F12）。",
+    "conflict": "“{{first}}”和“{{second}}”的快捷键 {{key}} 冲突。请选择其他快捷键。",
+    "reserved": "{{key}} 已保留用于编辑或搜索差异。请选择其他快捷键。",
+    "saveError": "无法保存快捷键。请检查本地存储后重试。",
+    "importHint": "导入 ApplicationShortcuts.xml 将替换自定义快捷键。",
+    "workspaceTree": "工作区树",
+    "depotTree": "仓库树",
+    "diff": "比较所选文件的差异",
+    "unassigned": "未分配",
+    "review": "提交前审查待处理的更改列表"
+  },
   "diffReview": {
     "compact": "紧凑视图",
     "old": "旧版",
@@ -187,6 +214,12 @@
       "create_key": "创建密钥",
       "generating_a_key_needs_ssh_keygen_it_ships": "生成密钥需要 ssh-keygen，Git for Windows 和 Windows OpenSSH 客户端均包含此工具。",
       "generating_a_key_needs_ssh_keygen_install_openssh": "生成密钥需要 ssh-keygen，请安装 OpenSSH。"
+    },
+    "editorPicker": {
+      "choose": "选择默认编辑器并打开",
+      "fileExplorer": "文件资源管理器",
+      "finder": "访达",
+      "openWith": "使用{{editor}}打开"
     },
     "appHeader": {
       "detached": "分离状态",

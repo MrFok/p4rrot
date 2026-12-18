@@ -1,5 +1,7 @@
+import { DiffDefaultsSettings } from "@/components/diff-defaults-settings";
 import { DiagnosticsSettings } from "./diagnostics-settings";
-import { saveShortcuts } from "@/lib/p4-shortcuts";
+import { readShortcutSettings, ReservedShortcut, saveShortcuts, setShortcut, ShortcutConflict, shortcutFileLimit, watchShortcuts } from "@/lib/p4-shortcuts";
+import { formatCombo, isComposingKey, recordedCombo, shortcutCombos, shortcutIds, type ShortcutId } from "@/lib/shortcuts";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExecutablePicker, useExecutableSetting } from "./executable-picker";
@@ -8,7 +10,9 @@ import {
   ChevronDownIcon,
   CircleAlertIcon,
   InfoIcon,
+  KeyboardIcon,
   ListIcon,
+  RotateCcwIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
 import { useTheme } from "next-themes";
@@ -30,6 +34,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Label } from "@/components/ui/label";
@@ -45,7 +50,7 @@ import { cn } from "@/lib/utils";
 import type { AppPrefs, TerminalOption } from "@/types/git";
 import { t, type LanguagePreference , useTranslation} from "@/i18n";
 
-type SettingsSection = "perforce" | "general";
+type SettingsSection = "perforce" | "general" | "shortcuts";
 type GuiTool = { id: string; name: string; installed: boolean };
 type ThemeChoice = "dark" | "light" | "system";
 
@@ -148,6 +153,9 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
           <NavButton active={section === "perforce"} icon={<PerforceMark />} onClick={() => setSection("perforce")}>
             Perforce
           </NavButton>
+          <NavButton active={section === "shortcuts"} icon={<KeyboardIcon />} onClick={() => setSection("shortcuts")}>
+            {t("shortcutSettings.nav")}
+          </NavButton>
         </aside>
         <ScrollArea key={section} className="min-w-0 flex-1" scrollbars="vertical">
         <div className="p-6">
@@ -157,7 +165,16 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
               <Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>{t("common.retry")}</Button>
             </div>
           ) : null}
-          {section === "perforce" ? (
+          {section === "shortcuts" ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>{t("shortcutSettings.title")}</DialogTitle>
+              </DialogHeader>
+              <div className="mt-6">
+                <ShortcutSettings />
+              </div>
+            </>
+          ) : section === "perforce" ? (
             <>
               <DialogHeader>
                 <DialogTitle>Perforce</DialogTitle>
@@ -187,7 +204,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                   <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-merge-tool" label={t("desktop.settingsDialog.merge_tool")} value={prefs.p4MergeTool} tools={guiTools} ready={guiToolsReady} onChange={(p4MergeTool) => { void persistPrefs({ p4MergeTool }); }} />
                 </FieldGroup>
                 <FieldGroup title={t("p4.keysTitle")} hint={t("p4.keysHint")}>
-                  <ShortcutImport />
+                  <ShortcutSettings onEdit={() => setSection("shortcuts")} />
                 </FieldGroup>
                 <FieldGroup title={t("common.refresh")}>
                   <SelectField
@@ -242,6 +259,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                 </FieldGroup>
                 <DiagnosticsSettings />
                 {loaded && <CodeFontSettings prefs={prefs} save={persistPrefs} />}
+                {loaded && <DiffDefaultsSettings prefs={prefs} save={persistPrefs} />}
                 <FieldGroup title={t("desktop.settingsDialog.external_editor")}>
                   <AppPicker
                     id="editor-app"
@@ -640,25 +658,162 @@ function NavButton({
   );
 }
 
-function ShortcutImport() {
+const shortcutLabels: Record<ShortcutId, string> = {
+  palette: "desktop.commandPalette.command_palette",
+  openRepository: "desktop.commandPalette.open_local_repository",
+  closeRepository: "desktop.commandPalette.close_repository",
+  nextTab: "desktop.commandPalette.next_tab",
+  previousTab: "desktop.commandPalette.previous_tab",
+  depotTree: "shortcutSettings.depotTree",
+  workspaceTree: "shortcutSettings.workspaceTree",
+  workspaces: "p4.editWorkspace",
+  streams: "p4.streams.title",
+  refreshWorkspace: "desktop.commandPalette.refresh_workspace",
+  viewChanges: "p4.pending",
+  viewHistory: "p4.submitted",
+  viewStash: "p4.shelves.title",
+  viewFiles: "desktop.commandPalette.go_to_workspace",
+  checkout: "p4.checkOut",
+  diff: "shortcutSettings.diff",
+  submitDialog: "shortcutSettings.review",
+  fetch: "desktop.commandPalette.get_latest",
+  openInEditor: "desktop.appHeader.open_in_editor",
+  openTerminal: "desktop.appHeader.open_terminal",
+  settings: "common.settings",
+};
+
+function ShortcutRow({ id, keys, custom, disabled, reservedKey }: {
+  id: ShortcutId; keys: string[]; custom: boolean; disabled: boolean; reservedKey?: string;
+}) {
   const { t } = useTranslation();
-  const input = useRef<HTMLInputElement>(null);
-  async function load(file: File | null) {
+  const command = t(shortcutLabels[id]);
+  const [recording, setRecording] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!recording) return;
+    function record(event: KeyboardEvent) {
+      if (isComposingKey(event) || (event.key === "Tab" && !event.ctrlKey && !event.metaKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat || ["Control", "Meta", "Shift", "Alt", "AltGraph"].includes(event.key)) return;
+      if (event.key === "Escape") {
+        setRecording(false);
+        setError("");
+        return;
+      }
+      const combo = recordedCombo(event);
+      if (!combo) return setError(t("shortcutSettings.invalid"));
+      try {
+        setShortcut(id, combo);
+        setRecording(false);
+        setError("");
+      } catch (cause) {
+        setError(shortcutError(cause, t("shortcutSettings.saveError")));
+      }
+    }
+    window.addEventListener("keydown", record, true);
+    return () => window.removeEventListener("keydown", record, true);
+  }, [id, recording, t]);
+
+  function reset() {
     try {
-      if (file && (!file.size || file.size > 512_000)) throw new Error("Invalid file size");
-      const count = saveShortcuts(file ? await file.text() : null);
-      toast.success(count ? t("p4.keysImported", { count }) : t("p4.keysDefaults"));
-    } catch {
-      toast.error(t("p4.keysError"));
+      setShortcut(id, null);
+      setError("");
+    } catch (cause) {
+      setError(shortcutError(cause, t("shortcutSettings.saveError")));
     }
   }
-  return <div className="flex gap-2">
-    <input ref={input} type="file" className="hidden" accept=".xml" onChange={event => {
-      const file = event.target.files?.[0];
-      event.target.value = "";
-      if (file) void load(file);
-    }} />
-    <Button variant="outline" size="sm" onClick={() => input.current?.click()}>{t("p4.keysImport")}</Button>
-    <Button variant="ghost" size="sm" onClick={() => void load(null)}>{t("p4.keysReset")}</Button>
+
+  return <div className="py-1.5">
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="min-w-28 flex-1 text-sm">{command}</span>
+      <Button variant={recording ? "secondary" : "outline"} size="sm" disabled={disabled}
+        aria-label={t("shortcutSettings.record", { command })} aria-pressed={recording}
+        onBlur={() => {
+          setRecording(false);
+          setError("");
+        }}
+        onClick={event => {
+          event.currentTarget.focus();
+          setRecording(!recording);
+          setError("");
+        }}>
+        {recording ? t("shortcutSettings.press") : keys.length ? keys.map(key => <Kbd key={key}>{key}</Kbd>) : t("shortcutSettings.unassigned")}
+      </Button>
+      <Button variant="ghost" size="icon-sm" disabled={disabled || (!custom && !reservedKey)} onClick={reset}
+        aria-label={t("shortcutSettings.reset", { command })} title={t("shortcutSettings.reset", { command })}>
+        <RotateCcwIcon />
+      </Button>
+    </div>
+    {error && <p role="alert" className="mt-1 text-sm text-destructive">{error}</p>}
+    {!error && reservedKey && <p role="status" className="mt-1 text-sm text-destructive">{t("shortcutSettings.reserved", { key: reservedKey })}</p>}
+  </div>;
+}
+
+function shortcutError(error: unknown, fallback: string) {
+  if (error instanceof ReservedShortcut) return t("shortcutSettings.reserved", { key: formatCombo(error.combo) });
+  return error instanceof ShortcutConflict ? t("shortcutSettings.conflict", {
+    key: formatCombo(error.combo), first: t(shortcutLabels[error.first]), second: t(shortcutLabels[error.second]),
+  }) : fallback;
+}
+
+function ShortcutSettings({ onEdit }: { onEdit?: () => void }) {
+  const { t } = useTranslation();
+  const input = useRef<HTMLInputElement>(null);
+  const [{ bindings, rejected }, setSettings] = useState(readShortcutSettings);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => watchShortcuts(() => {
+    setSettings(readShortcutSettings());
+    setError("");
+  }), []);
+
+  async function load(file: File | null) {
+    setLoading(true);
+    setError("");
+    try {
+      if (file && (!file.size || file.size > shortcutFileLimit)) throw new Error("Invalid file size");
+      const xml = file ? await file.text() : null;
+      if (!input.current) return;
+      const count = saveShortcuts(xml);
+      toast.success(count ? t("p4.keysImported", { count }) : t("shortcutSettings.restored"));
+    } catch (cause) {
+      setError(shortcutError(cause, t(file ? "p4.keysError" : "shortcutSettings.saveError")));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const search = query.trim().toLowerCase();
+  const rows = shortcutIds.filter(id => t(shortcutLabels[id]).toLowerCase().includes(search)
+    || [...shortcutCombos(bindings, id), rejected[id]].some(combo => combo && [formatCombo(combo), formatCombo(combo, false)]
+      .some(label => label.toLowerCase().includes(search))));
+  return <div className="grid min-w-0 gap-3">
+    <div className="flex flex-wrap items-center gap-2">
+      <input ref={input} type="file" className="hidden" accept=".xml" disabled={loading} onChange={event => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (file) void load(file);
+      }} />
+      {onEdit && <Button variant="outline" size="sm" onClick={onEdit}>{t("shortcutSettings.edit")}</Button>}
+      <Button variant="outline" size="sm" disabled={loading} onClick={() => input.current?.click()}>{t("p4.keysImport")}</Button>
+      <Button variant="ghost" size="sm" disabled={loading} onClick={() => void load(null)}>
+        {t(onEdit ? "p4.keysReset" : "shortcutSettings.restore")}
+      </Button>
+    </div>
+    <p className="text-xs text-muted-foreground">{t("shortcutSettings.importHint")}</p>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!onEdit && <>
+      <Input type="search" value={query} onChange={event => setQuery(event.target.value)}
+        placeholder={t("shortcutSettings.search")} aria-label={t("shortcutSettings.search")} />
+      <div className="divide-y">
+        {!rows.length && <p role="status" className="py-4 text-center text-sm text-muted-foreground">{t("shortcutSettings.empty")}</p>}
+        {rows.map(id => <ShortcutRow key={id} id={id} disabled={loading} custom={!!bindings[id]}
+          reservedKey={rejected[id] && formatCombo(rejected[id])}
+          keys={shortcutCombos(bindings, id).map(combo => formatCombo(combo))} />)}
+      </div>
+    </>}
   </div>;
 }

@@ -1,4 +1,5 @@
-import { readShortcuts, watchShortcuts } from "@/lib/p4-shortcuts";
+import { useShortcutBindings } from "@/state/use-shortcut-bindings";
+import { useDiffCommand } from "@/components/p4/use-diff-shortcut";
 import { requestWorkspaceAction, showTree } from "@/lib/p4-navigation";
 import { useWorkspaceActions } from "@/state/use-workspace-actions";
 import { useWorkspacePick } from "@/state/workspace-context";
@@ -10,7 +11,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { normalizeRepoPath } from "@/lib/format";
 import { fuzzyScore } from "@/lib/fuzzy";
-import { SHORTCUTS, formatCombo, isComposingKey, isEditableTarget, matchesCombo, type KeyCombo, type ShortcutId } from "@/lib/shortcuts";
+import { formatCombo, isComposingKey, isEditableTarget, matchesCombo, shortcutCombos, type KeyCombo, type ShortcutId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useP4 } from "@/state/p4-context";
 
@@ -22,7 +23,16 @@ interface Command {
   shortcut?: ShortcutId;
   combos?: KeyCombo[];
   dynamic?: boolean;
+  requiresPane?: boolean;
   run: () => void;
+}
+
+function available(command: Command) {
+  return !command.requiresPane || !document.querySelector("[data-pinned-diff]");
+}
+
+function ownsKeyboard(target: EventTarget | null) {
+  return isEditableTarget(target) || (target instanceof Element && !!target.closest("[data-change-editor]"));
 }
 
 const QUIET_LIMIT = 6;
@@ -38,8 +48,8 @@ export function CommandCenter() {
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const perforceOpen = activeTab?.kind === "repo" && activeTab.vcs === "perforce";
 
-  const [bindings, setBindings] = useState(readShortcuts);
-  useEffect(() => watchShortcuts(() => setBindings(readShortcuts())), []);
+  const bindings = useShortcutBindings();
+  const runDiff = useDiffCommand();
   const commands = useMemo(() => {
     const list: Command[] = [];
     const cycle = (step: number) => {
@@ -59,15 +69,16 @@ export function CommandCenter() {
     }
     if (perforceOpen && !p4.offline) {
       list.push(
-        ...(p4.connection ? [{ id: "jump-change", label: t("p4.jumpChange"), group: t("desktop.commandPalette.navigate"), run: () => requestWorkspaceAction("jump") }] : []),
-        { id: "depot-tree", label: t("p4.depot"), group: t("desktop.commandPalette.navigate"), shortcut: "depotTree", run: () => showTree("depot") },
-        { id: "workspace-tree", label: t("p4.workspace"), group: t("desktop.commandPalette.navigate"), shortcut: "workspaceTree", run: () => showTree("workspace") },
+        ...(p4.connection ? [{ id: "jump-change", requiresPane: true, label: t("p4.jumpChange"), group: t("desktop.commandPalette.navigate"), run: () => requestWorkspaceAction("jump") }] : []),
+        { id: "depot-tree", requiresPane: true, label: t("p4.depot"), group: t("desktop.commandPalette.navigate"), shortcut: "depotTree", run: () => showTree("depot") },
+        { id: "workspace-tree", requiresPane: true, label: t("p4.workspace"), group: t("desktop.commandPalette.navigate"), shortcut: "workspaceTree", run: () => showTree("workspace") },
         { id: "workspaces", label: t("p4.editWorkspace"), group: t("desktop.commandPalette.navigate"), shortcut: "workspaces", run: () => p4.setWorkspaceOpen(true) },
         { id: "view-pending", label: t("desktop.commandPalette.go_to_pending"), group: t("desktop.commandPalette.navigate"), shortcut: "viewChanges", run: () => p4.setView("pending") },
         { id: "view-submitted", label: t("desktop.commandPalette.go_to_history"), group: t("desktop.commandPalette.navigate"), shortcut: "viewHistory", run: () => p4.setView("submitted") },
         { id: "view-workspace", label: t("desktop.commandPalette.go_to_workspace"), group: t("desktop.commandPalette.navigate"), shortcut: "viewFiles", run: () => p4.setView("workspace") },
-        ...(p4.view === "workspace" ? [{ id: "check-out", label: t("p4.checkOut"), group: t("p4.workspace"), shortcut: "checkout" as const, run: () => requestWorkspaceAction("checkout") }] : []),
-        ...(p4.view === "pending" ? [{ id: "submit-dialog", label: t("p4.submitChangelist"), group: t("p4.pending"), shortcut: "submitDialog" as const, run: () => requestWorkspaceAction("submit") }] : []),
+        ...(p4.view === "workspace" ? [{ id: "check-out", requiresPane: true, label: t("p4.checkOut"), group: t("p4.workspace"), shortcut: "checkout" as const, run: () => requestWorkspaceAction("checkout") }] : []),
+        ...(p4.view === "workspace" || p4.view === "pending" ? [{ id: "diff", requiresPane: true, label: t("shortcutSettings.diff"), group: t("p4.workspace"), shortcut: "diff" as const, run: runDiff }] : []),
+        ...(p4.view === "pending" ? [{ id: "submit-dialog", requiresPane: true, label: t("p4.submitChangelist"), group: t("p4.pending"), shortcut: "submitDialog" as const, run: () => requestWorkspaceAction("submit") }] : []),
         { id: "sync", label: t("desktop.commandPalette.get_latest"), group: t("desktop.appSidebar.workspace"), shortcut: "fetch", run: () => void p4.sync() },
         { id: "integrate-paths", label:t("p4.integration.title"), group:t("desktop.appSidebar.workspace"), run:() => p4.openIntegration() },
         { id: "team-shelves", label: t("p4.shelves.title"), group: t("desktop.appSidebar.workspace"), shortcut: "viewStash", run: () => p4.setView("shelves") },
@@ -81,6 +92,7 @@ export function CommandCenter() {
         { id: "close", label: t("desktop.commandPalette.close_repository"), group: t("desktop.commandPalette.repository"), shortcut: "closeRepository", run: () => workspace.closeRepo() },
         {
           id: "toggle-split",
+          requiresPane: true,
           label: prefs.diffSplit ? t("desktop.commandPalette.show_diffs_inline") : t("desktop.commandPalette.show_diffs_side_by_side"),
           group: t("desktop.commandPalette.view"),
           run: () => void setDiffOptions({ split: !prefs.diffSplit }),
@@ -107,32 +119,27 @@ export function CommandCenter() {
     }
     for (const command of list) {
       if (!command.shortcut) continue;
-      const override = bindings[command.shortcut];
-      command.combos = override ? [override] : SHORTCUTS[command.shortcut];
+      command.combos = shortcutCombos(bindings, command.shortcut);
     }
     return list;
-  }, [bindings, t, activeTabId, openWorkspace, openFolder, workspace, p4, perforceOpen, prefs, recents, setDiffOptions, setOpenPanel, tabs]);
+  }, [bindings, t, activeTabId, openWorkspace, openFolder, workspace, p4, perforceOpen, prefs, recents, runDiff, setDiffOptions, setOpenPanel, tabs]);
 
-  const commandsRef = useRef(commands);
-  const panelRef = useRef(openPanel);
   useLayoutEffect(() => {
-    commandsRef.current = commands;
-    panelRef.current = openPanel;
-  });
-
-  useEffect(() => {
+    const palette = shortcutCombos(bindings, "palette");
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented) return;
-      const otherDialog = panelRef.current !== "palette" && document.querySelector('[role="dialog"]') !== null;
-      if (SHORTCUTS.palette.some((combo) => matchesCombo(event, combo))) {
-        if (otherDialog) return;
+      if (event.defaultPrevented || isComposingKey(event)) return;
+      if (document.querySelector('[role="menu"], [role="alertdialog"]')) return;
+      const paletteOpen = openPanel === "palette";
+      if (!paletteOpen && (openPanel || document.querySelector('[role="dialog"], dialog[open]')
+        || ownsKeyboard(event.target) || ownsKeyboard(document.activeElement))) return;
+      if (palette.some((combo) => matchesCombo(event, combo))) {
         event.preventDefault();
-        setOpenPanel(panelRef.current === "palette" ? null : "palette");
+        if (!event.repeat) setOpenPanel(paletteOpen ? null : "palette");
         return;
       }
-      if (otherDialog || panelRef.current === "palette" || isEditableTarget(event.target) || document.querySelector('[role="menu"]')) return;
-      for (const command of commandsRef.current) {
-        if (!command.combos?.some((combo) => matchesCombo(event, combo))) continue;
+      if (paletteOpen) return;
+      for (const command of commands) {
+        if (!command.combos?.some((combo) => matchesCombo(event, combo)) || !available(command)) continue;
         event.preventDefault();
         if (!event.repeat) command.run();
         return;
@@ -140,7 +147,7 @@ export function CommandCenter() {
     }
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [setOpenPanel]);
+  }, [bindings, commands, openPanel, setOpenPanel]);
 
   return (
     <Dialog open={openPanel === "palette"} onOpenChange={(open) => setOpenPanel(open ? "palette" : null)}>
@@ -151,7 +158,7 @@ export function CommandCenter() {
         <DialogTitle className="sr-only">{t("desktop.commandPalette.command_palette")}</DialogTitle>
         {openPanel === "palette" ? (
           <PaletteBody
-            commands={commands}
+            commands={commands.filter(available)}
             onRun={(command) => {
               setOpenPanel(null);
               command.run();
@@ -250,7 +257,7 @@ function PaletteBody({ commands, onRun }: { commands: Command[]; onRun: (command
               ) : null}
             </span>
             <span className="shrink-0 text-[11px] text-muted-foreground">{command.group}</span>
-            {command.combos ? <Kbd>{formatCombo(command.combos[0])}</Kbd> : null}
+            {command.combos?.length ? <Kbd>{formatCombo(command.combos[0])}</Kbd> : null}
           </button>
         ))}
       </div>

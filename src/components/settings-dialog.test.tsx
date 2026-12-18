@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { defaultPrefs } from "@/lib/prefs";
+import { readShortcuts, saveShortcuts } from "@/lib/p4-shortcuts";
 import { setLanguagePreference } from "@/i18n";
 import type { loadSettingsData } from "@/lib/settings-data";
 
@@ -26,6 +27,68 @@ beforeEach(() => {
 afterEach(async () => {await act(async () => root.unmount());container.remove();vi.unstubAllGlobals();});
 async function render(section:"general"|"perforce"="general") {await act(async () => root.render(<TooltipProvider><SettingsDialog open initialSection={section} onOpenChange={() => {}} /></TooltipProvider>));}
 async function click(text:string) {await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === text)!.click());}
+
+it("identifies a reserved legacy shortcut and lets the user reset just that row", async () => {
+  localStorage.setItem("p4rrot.shortcuts", JSON.stringify({ viewChanges: "Ctrl+F", refreshWorkspace: "F8" }));
+  try {
+    await render();
+    await act(async () => resolve(data()));
+    await click("Shortcuts");
+    expect(document.body.textContent).toContain("Ctrl+F is reserved");
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Reset shortcut for Pending"]')!.click());
+    expect(document.body.textContent).not.toContain("Ctrl+F is reserved");
+    expect(readShortcuts().refreshWorkspace?.key).toBe("F8");
+  } finally {
+    await act(async () => { saveShortcuts(null); });
+  }
+});
+
+it("filters shortcuts by key, rejects conflicts, cancels and restores without losing other bindings", async () => {
+  saveShortcuts('<Shortcut command="Refresh" key="F8"/>');
+  try {
+    await render();
+    await act(async () => resolve(data()));
+    await click("Shortcuts");
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    async function filter(value: string) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value);
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await filter("ctrl+d");
+    const diff = document.querySelector<HTMLButtonElement>('[aria-label="Record shortcut for Diff selected files"]')!;
+    expect(diff.textContent).toBe("Ctrl+D");
+    await act(async () => diff.click());
+    await act(async () => { diff.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true })); });
+    expect(readShortcuts().diff?.key).toBe("F9");
+    await filter("ctrl+1");
+    expect(document.body.textContent).toContain("Pending");
+    expect(document.body.textContent).not.toContain("Refresh workspace");
+    await filter("pending");
+    const button = document.querySelector<HTMLButtonElement>('[aria-label="Record shortcut for Pending"]')!;
+    async function press(key: string, options: KeyboardEventInit = {}) {
+      await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options })); });
+    }
+    await act(async () => button.click());
+    await press("F8");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Refresh workspace");
+    await press("Escape");
+    expect(readShortcuts().viewChanges).toBeUndefined();
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => button.click());
+    await press("!", { code: "Digit1", ctrlKey: true, shiftKey: true });
+    expect(button.textContent).toBe("Ctrl+Shift+1");
+    expect(readShortcuts().viewChanges).toMatchObject({ key: "1", mod: true, shift: true });
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Reset shortcut for Pending"]')!.click());
+    expect(button.textContent).toBe("Ctrl+1");
+    expect(readShortcuts().refreshWorkspace?.key).toBe("F8");
+    await click("Reset all");
+    expect(readShortcuts()).toEqual({});
+  } finally {
+    await act(async () => { saveShortcuts(null); });
+  }
+});
 
 it("shows loading placeholders instead of temporary application and preference values", async () => {
   await render();

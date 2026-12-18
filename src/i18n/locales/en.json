@@ -1,4 +1,31 @@
 {
+  "diffDefaults": {
+    "title": "Diff defaults",
+    "layout": "Layout",
+    "unified": "Unified"
+  },
+  "shortcutSettings": {
+    "nav": "Shortcuts",
+    "title": "Keyboard shortcuts",
+    "edit": "Edit shortcuts",
+    "search": "Search commands or shortcuts",
+    "empty": "No matching shortcuts",
+    "record": "Record shortcut for {{command}}",
+    "press": "Press keys · Esc to cancel",
+    "reset": "Reset shortcut for {{command}}",
+    "restore": "Reset all",
+    "restored": "Default shortcuts restored",
+    "invalid": "Use Ctrl or Cmd with a letter or number, or press a function key (F1–F12).",
+    "conflict": "{{key}} conflicts with {{first}} and {{second}}. Choose a different shortcut.",
+    "reserved": "{{key}} is reserved for editing or diff search. Choose a different shortcut.",
+    "saveError": "Could not save the shortcut. Check local storage and try again.",
+    "importHint": "Importing ApplicationShortcuts.xml replaces your custom shortcuts.",
+    "workspaceTree": "Workspace tree",
+    "depotTree": "Depot tree",
+    "diff": "Diff selected files",
+    "unassigned": "Unassigned",
+    "review": "Review pending changelist for submission"
+  },
   "diffReview": {
     "compact": "Compact",
     "old": "Old",
@@ -187,6 +214,12 @@
       "create_key": "Create key",
       "generating_a_key_needs_ssh_keygen_it_ships": "Generating a key needs ssh-keygen. It ships with Git for Windows and with the Windows OpenSSH Client.",
       "generating_a_key_needs_ssh_keygen_install_openssh": "Generating a key needs ssh-keygen. Install OpenSSH to create keys."
+    },
+    "editorPicker": {
+      "choose": "Choose default editor and open",
+      "fileExplorer": "File Explorer",
+      "finder": "Finder",
+      "openWith": "Open with {{editor}}"
     },
     "appHeader": {
       "detached": "detached",

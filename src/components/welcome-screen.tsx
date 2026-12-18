@@ -1,3 +1,4 @@
+import { useShortcutBindings } from "@/state/use-shortcut-bindings";
 import { usePerforceNavigation } from "@/state/use-perforce-navigation";
 import { t, useTranslation } from "@/i18n";
 import { useState } from "react";
@@ -14,6 +15,7 @@ import { formatCombo, SHORTCUTS } from "@/lib/shortcuts";
 import { useWorkspacePick } from "@/state/workspace-context";
 
 export function WelcomeScreen() {
+  const bindings = useShortcutBindings();
   useTranslation();
   const { openFolder, openWorkspace } = usePerforceNavigation();
   const { recents, forgetRecent, setOpenPanel } = useWorkspacePick(["recents", "forgetRecent", "setOpenPanel"]);
@@ -41,7 +43,7 @@ export function WelcomeScreen() {
                   <span>{t("desktop.appMenu.open_local_repository")}</span>
                   <span className="text-xs font-normal opacity-70">{t("desktop.welcomeScreen.choose_a_repository_or_workspace_folder")}</span>
                 </span>
-                <Kbd className="shrink-0 bg-primary-foreground/15 text-primary-foreground">{formatCombo(SHORTCUTS.openRepository[0])}</Kbd>
+                <Kbd className="shrink-0 bg-primary-foreground/15 text-primary-foreground">{formatCombo(bindings.openRepository ?? SHORTCUTS.openRepository[0])}</Kbd>
               </Button>
               <Button variant="outline" className="h-auto w-full justify-start gap-3 px-4 py-3 text-left" onClick={() => setCloneOpen(true)}>
                 <DownloadIcon className="size-5 shrink-0" />
@@ -93,7 +95,7 @@ export function WelcomeScreen() {
             )}
             <div className="mt-5 flex flex-wrap items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setOpenPanel("settings")}><SettingsIcon />{t("desktop.welcomeScreen.set_up_tools")}</Button>
-              <Button variant="ghost" size="sm" onClick={() => setOpenPanel("palette")}><SearchIcon />{t("desktop.welcomeScreen.commands")}<Kbd>{formatCombo(SHORTCUTS.palette[0])}</Kbd></Button>
+              <Button variant="ghost" size="sm" onClick={() => setOpenPanel("palette")}><SearchIcon />{t("desktop.welcomeScreen.commands")}<Kbd>{formatCombo(bindings.palette ?? SHORTCUTS.palette[0])}</Kbd></Button>
             </div>
           </section>
         </div>
