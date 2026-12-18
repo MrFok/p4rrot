@@ -2188,6 +2188,21 @@ async fn p4_get_revision(
 }
 
 #[tauri::command]
+async fn p4_sync_count(
+    connection: p4::P4Connection,
+    paths: Vec<String>,
+    request: Option<p4::P4GetRevision>,
+    activity_id: Option<String>,
+) -> AppResult<u64> {
+    blocking(move || {
+        activity::with_cancel(activity_id.as_deref(), || {
+            p4::sync_count(&connection, &paths, request.as_ref())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn p4_sync(
     connection: p4::P4Connection,
     paths: Vec<String>,
@@ -3006,6 +3021,7 @@ pub fn run() {
             p4_get_revision,
             p4_revision_targets,
             p4_sync,
+            p4_sync_count,
             p4_preview_reconcile,
             p4_preview_clean,
             p4_apply_clean,

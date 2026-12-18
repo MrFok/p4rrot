@@ -100,6 +100,10 @@ pub struct AppPrefs {
     pub p4_diff_tool: String,
     #[serde(default)]
     pub p4_auto_resolve_after_sync: bool,
+    #[serde(default)]
+    pub p4_confirm_large_sync: bool,
+    #[serde(default = "default_p4_sync_file_limit")]
+    pub p4_sync_file_limit: u32,
     /// User-added p4 executables. The PATH entry is not stored here.
     #[serde(default)]
     pub extra_p4_paths: Vec<String>,
@@ -189,6 +193,10 @@ fn code_font_family<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D:
     )
 }
 
+fn default_p4_sync_file_limit() -> u32 {
+    1000
+}
+
 fn default_p4_refresh_minutes() -> u32 {
     60
 }
@@ -249,6 +257,8 @@ impl Default for AppPrefs {
             p4_merge_tool: String::new(),
             p4_diff_tool: String::new(),
             p4_auto_resolve_after_sync: false,
+            p4_confirm_large_sync: false,
+            p4_sync_file_limit: default_p4_sync_file_limit(),
             extra_p4_paths: Vec::new(),
             p4_port: String::new(),
             p4_user: String::new(),

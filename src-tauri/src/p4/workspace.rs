@@ -21,7 +21,9 @@ pub use resolve::{
 };
 mod sync;
 use sync::file_at;
-pub use sync::{get_revision, revision_targets, sync, P4GetRevision, P4SyncResult, RevisionOutput};
+pub use sync::{
+    get_revision, revision_targets, sync, sync_count, P4GetRevision, P4SyncResult, RevisionOutput,
+};
 mod search;
 pub use search::WorkspaceSearch;
 mod submit_selection;

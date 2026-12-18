@@ -346,6 +346,8 @@ export interface AppPrefs {
   p4MergeTool: string;
   p4DiffTool: string;
   p4AutoResolveAfterSync: boolean;
+  p4ConfirmLargeSync: boolean;
+  p4SyncFileLimit: number;
   /** User-added p4 executables. The PATH entry is not included. */
   extraP4Paths: string[];
   /** Default P4PORT for a new workspace. */

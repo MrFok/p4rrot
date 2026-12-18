@@ -577,19 +577,60 @@ fn header_type_is_binary(header: &str) -> bool {
     file_type_is_binary(&header[open + 1..open + close])
 }
 
-/// `p4 sync -N` prints `files added/updated/deleted=1/2/3`.
-#[cfg(any(not(windows), test))]
-pub fn sync_estimate_files(text: &str) -> Option<u64> {
-    let rest = text.split_once("files added/updated/deleted=")?.1;
-    let numbers = rest.split([',', ' ', '\r', '\n']).next()?.trim();
-    if numbers.is_empty() {
-        return None;
+#[derive(Default)]
+pub(super) struct SyncEstimate {
+    files: Option<u64>,
+    up_to_date: bool,
+    invalid: bool,
+}
+
+impl SyncEstimate {
+    pub(super) fn record(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if line.is_empty() {
+            return true;
+        }
+        let status = line.rsplit(" - ").next().unwrap_or(line);
+        if status.trim_end_matches('.') == "file(s) up-to-date" {
+            self.up_to_date = true;
+            return true;
+        }
+        if self.files.is_none() {
+            self.files = sync_estimate_files(line);
+            if self.files.is_some() {
+                return true;
+            }
+        }
+        self.invalid = true;
+        false
     }
+
+    pub(super) fn finish(self, success: bool) -> Option<u64> {
+        if !success || self.invalid {
+            return None;
+        }
+        self.files.or(self.up_to_date.then_some(0))
+    }
+}
+
+fn sync_estimate_files(line: &str) -> Option<u64> {
+    let line = line
+        .strip_prefix("Server network estimates: ")
+        .unwrap_or(line);
+    let counts = line
+        .strip_prefix("files added/updated/deleted=")?
+        .split([',', ' '])
+        .next()?;
+    let mut parts = counts.split('/');
     let mut total = 0_u64;
-    for part in numbers.split('/') {
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
         total = total.checked_add(part.parse::<u64>().ok()?)?;
     }
-    Some(total)
+    parts.next().is_none().then_some(total)
 }
 
 fn body_is_binary(body: &str) -> bool {
@@ -877,10 +918,38 @@ error: something failed for //depot/main/Other.ini#1
         assert!(diffs[1].binary);
         let typed = parse_describe_diffs("==== //depot/main/mesh.uasset#4 (binary+l) ====\n");
         assert!(typed[0].binary);
+    }
+
+    #[test]
+    fn sync_estimates_require_a_complete_successful_count() {
+        let count = |text: &str, success| {
+            let mut estimate = SyncEstimate::default();
+            for line in text.lines() {
+                estimate.record(line);
+            }
+            estimate.finish(success)
+        };
+        let summary =
+            "Server network estimates: files added/updated/deleted=1/2/3, bytes added/updated=4/5";
+        assert_eq!(count(summary, true), Some(6));
+        assert_eq!(count("files added/updated/deleted=0/0/0", true), Some(0));
         assert_eq!(
-            sync_estimate_files("files added/updated/deleted=1/2/3, bytes added/updated=4/5"),
-            Some(6)
+            count("//depot/... - file(s) up-to-date.\r\n", true),
+            Some(0)
         );
+        assert_eq!(count(summary, false), None);
+        assert_eq!(count(&format!("{summary}\n{summary}"), true), None);
+        assert_eq!(count(&format!("unknown scope\n{summary}"), true), None);
+        for text in [
+            "",
+            "file(s) not in client view.",
+            "files added/updated/deleted=1/2",
+            "files added/updated/deleted=1/2/3/4",
+            "files added/updated/deleted=0/0/?",
+            "files added/updated/deleted=18446744073709551615/1/0",
+        ] {
+            assert_eq!(count(text, true), None, "{text}");
+        }
     }
 
     #[test]

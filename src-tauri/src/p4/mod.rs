@@ -71,10 +71,10 @@ pub use workspace::{
     opened_diff, path_history, pending_files, prepare_client, refresh_pending, reopen,
     resolve_accept, resolve_view, revert, revert_unchanged, revision_diff, revision_targets,
     save_change, search_depot, search_submitted, shelf_diff, shelve, submit, submit_shelf,
-    submitted, sync, OpenedFile, P4Auth, P4ChangePage, P4Changelist, P4CheckedConnection,
-    P4Connection, P4CreateRequest, P4DepotEntry, P4Describe, P4DirEntry, P4EntryStatus,
-    P4FileSearch, P4GetRevision, P4HistoryCursor, P4Location, P4ManualResolve, P4Open,
-    P4OpenedDiff, P4PathHistoryRequest, P4ResolveView, P4RevisionPage, P4StreamOption,
+    submitted, sync, sync_count, OpenedFile, P4Auth, P4ChangePage, P4Changelist,
+    P4CheckedConnection, P4Connection, P4CreateRequest, P4DepotEntry, P4Describe, P4DirEntry,
+    P4EntryStatus, P4FileSearch, P4GetRevision, P4HistoryCursor, P4Location, P4ManualResolve,
+    P4Open, P4OpenedDiff, P4PathHistoryRequest, P4ResolveView, P4RevisionPage, P4StreamOption,
     P4SubmitSelection, P4SyncResult, RevisionOutput, WorkspaceSearch,
 };
 
@@ -143,6 +143,7 @@ fn isolated_perforce_workspace() {
     assert!(connection.port.starts_with("127.0.0.1:"));
     assert_eq!(connection.root, root);
     check_competing_edits(&connection);
+    check_sync_count(&connection, &history.changes[3].id);
     let folder = std::path::Path::new(&root).join("art");
     let notes = folder.join("notes.txt");
     let scopes = [folder.to_str().unwrap().to_owned()];
@@ -207,6 +208,80 @@ fn isolated_perforce_workspace() {
     jobs::isolated::check_jobs(&connection);
     check_partial_submit(&connection);
     shelves::check_shelf_submission(&connection);
+}
+
+#[cfg(test)]
+fn check_sync_count(connection: &P4Connection, initial_change: &str) {
+    let notes = std::path::Path::new(&connection.root).join("art/notes.txt");
+    let paths = ["//depot/art/notes.txt".to_owned()];
+    assert_eq!(sync_count(connection, &paths, None).unwrap(), 0);
+    review::run(connection, &["sync", "//depot/art/notes.txt#none"]).unwrap();
+
+    let have = || review::run(connection, &["have", "//depot/..."]).unwrap();
+    let before = have();
+    assert_eq!(sync_count(connection, &[], None).unwrap(), 1);
+    assert_eq!(sync_count(connection, &paths, None).unwrap(), 1);
+    let local = [notes.to_str().unwrap().to_owned()];
+    assert_eq!(sync_count(connection, &local, None).unwrap(), 1);
+    let mut request: P4GetRevision = serde_json::from_value(serde_json::json!({
+        "paths": [], "changeId": initial_change, "mode": "latest", "value": "",
+        "force": false, "safe": false, "changelistFilesOnly": false,
+        "removeNotInLabel": false, "preview": false
+    }))
+    .unwrap();
+    assert_eq!(sync_count(connection, &[], Some(&request)).unwrap(), 1);
+    request.change_id = None;
+    request.recursive = true;
+    request.paths.push("//depot/partial".into());
+    assert_eq!(sync_count(connection, &[], Some(&request)).unwrap(), 0);
+    assert_eq!(have(), before);
+    assert!(!notes.exists());
+
+    let id = "stop-workspace-sync";
+    let stopped = crate::activity::with_cancel(Some(id), || {
+        sync(connection, &[], false, |line| {
+            if line == "0% Syncing" {
+                assert!(crate::activity::cancel_activity(id));
+            }
+        })
+    });
+    assert!(stopped.unwrap_err().is_cancelled());
+    assert_eq!(have(), before);
+    assert!(!notes.exists());
+
+    let result = sync(connection, &[], false, |_| {}).unwrap();
+    assert!(!result.output.failed);
+    assert!(notes.is_file());
+    assert_eq!(sync_count(connection, &[], None).unwrap(), 0);
+
+    let sibling = std::path::Path::new(&connection.root).join("partial/editable.txt");
+    let sibling_path = "//depot/partial/editable.txt";
+    review::run(
+        connection,
+        &[
+            "sync",
+            "//depot/art/notes.txt#none",
+            "//depot/partial/editable.txt#none",
+        ],
+    )
+    .unwrap();
+    let folder = ["//depot/art/...".to_owned()];
+    assert_eq!(sync_count(connection, &folder, None).unwrap(), 1);
+    assert!(
+        !sync(connection, &folder, false, |_| {})
+            .unwrap()
+            .output
+            .failed
+    );
+    assert!(notes.is_file());
+    assert!(!sibling.exists());
+    assert!(
+        !sync(connection, &[sibling_path.into()], false, |_| {})
+            .unwrap()
+            .output
+            .failed
+    );
+    assert!(sibling.is_file());
 }
 
 #[cfg(test)]
@@ -354,6 +429,8 @@ fn check_competing_edits(connection: &P4Connection) {
     assert_eq!(preview["path"], manual);
     let synced = sync(connection, &[scope.into()], false, |_| {}).unwrap();
     assert!(!synced.output.failed);
+    let scoped = sync(connection, &["//depot/art/...".into()], true, |_| {}).unwrap();
+    assert_eq!(scoped.auto_resolve.unwrap().resolved, 0);
     check_pending(true);
     let view = resolve_view(connection, manual, false).unwrap();
     assert_eq!(view.pending_resolves, 1);

@@ -66,6 +66,9 @@ struct PreviewRow {
     client_file: Option<String>,
     data: Option<String>,
     code0: Option<u32>,
+    generic: Option<u32>,
+    severity: Option<u32>,
+    level: Option<u32>,
 }
 
 fn exact_depot(path: &str) -> bool {
@@ -79,10 +82,10 @@ enum PreviewEntry {
         depot: String,
         local: Option<String>,
     },
-    UpToDate,
+    Notice,
 }
 
-fn preview_entry(line: &str) -> Option<PreviewEntry> {
+fn preview_entry(line: &str, previous_info: Option<&str>) -> Option<PreviewEntry> {
     let row: PreviewRow = serde_json::from_str(line).ok()?;
     if let (Some(depot), Some(local)) = (row.depot_file, row.client_file) {
         return (exact_depot(&depot) && !local.contains('\u{fffd}')).then_some(
@@ -94,11 +97,28 @@ fn preview_entry(line: &str) -> Option<PreviewEntry> {
     }
     // MsgDm::ExUPTODATE carries a translated message and a stable code.
     if row.code0 == Some(554768772) {
-        return Some(PreviewEntry::UpToDate);
+        return Some(PreviewEntry::Notice);
+    }
+    let data = row.data?;
+    // Some clients omit code0. Generic 17 also covers missing files.
+    if row.code0.is_none() && row.generic == Some(17) && row.severity == Some(2) {
+        let status = data.trim_end().rsplit(" - ").next()?;
+        return status
+            .eq_ignore_ascii_case("file(s) up-to-date.")
+            .then_some(PreviewEntry::Notice);
+    }
+    // The preceding opened-file record already supplies the transfer target.
+    if row.level == Some(1) {
+        if let Some((depot, tail)) = data.rsplit_once(" - must resolve #") {
+            let rev = tail.strip_suffix(" before submitting")?;
+            return (previous_info == Some(depot)
+                && !rev.is_empty()
+                && rev.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(PreviewEntry::Notice);
+        }
     }
     // Opened files and resolve notices can be info records without a client
     // path. Let the real sync process that exact file.
-    let data = row.data?;
     let (depot, tail) = data.split_once('#')?;
     let (rev, _) = tail.split_once(" - ")?;
     (exact_depot(depot) && !rev.is_empty() && rev.bytes().all(|b| b.is_ascii_digit())).then(|| {
@@ -123,13 +143,15 @@ fn prepare(
     let mut complete = true;
     let mut count = 0;
     let mut write_error = None;
+    let mut previous_info: Option<String> = None;
     let success = preview(&mut |line| {
         if !complete || write_error.is_some() {
             return false;
         }
-        match preview_entry(line) {
-            Some(PreviewEntry::UpToDate) => true,
+        match preview_entry(line, previous_info.take().as_deref()) {
+            Some(PreviewEntry::Notice) => true,
             Some(PreviewEntry::File { depot, local }) => {
+                let info_only = local.is_none();
                 if let Some(local) = local {
                     count += 1;
                     if busy(&local) {
@@ -138,6 +160,7 @@ fn prepare(
                     }
                 }
                 write_error = writeln!(targets, "{depot}{revision}").err();
+                previous_info = info_only.then_some(depot);
                 true
             }
             None => {
@@ -231,6 +254,45 @@ mod tests {
         serde_json::json!({ "action": "updated", "depotFile": format!("//depot/{name}"),
             "clientFile": format!(r"C:\work\{name}") })
         .to_string()
+    }
+
+    #[test]
+    fn missing_files_and_unpaired_resolves_require_the_original_scope() {
+        for line in [
+            r#"{"data":"//depot/missing - no such file(s).\n","generic":17,"severity":2}"#,
+            r#"{"data":"//depot/other - must resolve #2 before submitting","level":1}"#,
+        ] {
+            assert!(preview_entry(line, Some("//depot/open")).is_none());
+        }
+    }
+
+    #[test]
+    fn mixed_preview_keeps_resolves_once_and_filters_busy_files() {
+        let mut output = SyncOutput::default();
+        let plan = prepare(
+            "",
+            &mut output,
+            |record| {
+                record(r#"{"data":"//depot/current - file(s) up-to-date.\n","generic":17,"severity":2}"#);
+                record(r#"{"data":"//depot/open#2 - is opened and not being changed","level":0}"#);
+                record(r#"{"data":"//depot/open - must resolve #2 before submitting","level":1}"#);
+                record(&row("busy"));
+                record(&row("ready"));
+                Ok(true)
+            },
+            |path| path.ends_with("busy"),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(plan.total, Some(1));
+        let mut sent = Vec::new();
+        assert!(run_batches(plan.targets.unwrap(), |batch| {
+            sent.extend_from_slice(batch);
+            Ok(true)
+        })
+        .unwrap());
+        assert_eq!(sent, ["//depot/open", "//depot/ready"]);
+        assert!(output.only_skips());
     }
 
     #[test]

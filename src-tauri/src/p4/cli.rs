@@ -1726,6 +1726,31 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn activity_cancellation_interrupts_a_running_windows_transfer() {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let mut command = crate::platform::background_command("ping.exe");
+        command
+            .args(["-n", "10", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let id = "test-windows-transfer";
+        let started = Instant::now();
+        let result = crate::activity::with_cancel(Some(id), || {
+            super::collect_activity_output(
+                &mut command,
+                Some(&mut |_| assert!(crate::activity::cancel_activity(id))),
+            )
+        });
+        assert!(result.unwrap_err().is_cancelled());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!crate::activity::cancel_activity(id));
+    }
+
     #[cfg(unix)]
     #[test]
     fn activity_cancellation_stops_a_transfer_with_a_silent_pipe_holder() {

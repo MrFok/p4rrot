@@ -9,9 +9,7 @@ use super::{
 use crate::diagnostics::{record, Code, Status};
 use crate::error::{AppError, AppResult};
 use crate::p4::cli::{self, P4Env};
-#[cfg(not(windows))]
-use crate::p4::parse::sync_estimate_files;
-use crate::p4::parse::{parse_ztag, valid_client_name};
+use crate::p4::parse::{parse_ztag, valid_client_name, SyncEstimate};
 use crate::p4::sync_output::{SyncOutput, TransferProgress};
 use crate::p4::SyncSummary;
 use serde::{Deserialize, Serialize};
@@ -50,7 +48,7 @@ struct SyncFlags {
     preview: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4AutoResolveSummary {
     pub resolved: usize,
@@ -65,8 +63,10 @@ pub struct P4SyncResult {
     pub auto_resolve: Option<P4AutoResolveSummary>,
 }
 
-fn unresolved_files(env: &P4Env, scope: &str) -> AppResult<BTreeSet<String>> {
-    match run_ok(env, &["-ztag", "resolve", "-n", "-o", scope], None) {
+fn unresolved_files(env: &P4Env, scope: &[String]) -> AppResult<BTreeSet<String>> {
+    let mut args = vec!["-ztag", "resolve", "-n", "-o"];
+    args.extend(scope.iter().map(String::as_str));
+    match run_ok(env, &args, None) {
         Ok(text) => Ok(parse_ztag(&text)
             .iter()
             .filter_map(|record| record.get("clientFile").cloned())
@@ -83,22 +83,15 @@ fn unresolved_files(env: &P4Env, scope: &str) -> AppResult<BTreeSet<String>> {
     }
 }
 
-fn auto_resolve_files(env: &P4Env, client: &str) -> AppResult<P4AutoResolveSummary> {
-    if !valid_client_name(client) {
-        return Err(AppError::msg("Choose a valid workspace."));
-    }
-    // Client scope includes the default and every numbered opened changelist.
-    let scope = format!("//{client}/...");
-    let before = unresolved_files(env, &scope)?;
+fn auto_resolve_files(env: &P4Env, scope: &[String]) -> AppResult<P4AutoResolveSummary> {
+    let before = unresolved_files(env, scope)?;
     if before.is_empty() {
-        return Ok(P4AutoResolveSummary {
-            resolved: 0,
-            remaining: 0,
-            failed: false,
-        });
+        return Ok(P4AutoResolveSummary::default());
     }
-    let result = cli::run_p4(env, &["resolve", "-am", &scope], None)?;
-    let after = unresolved_files(env, &scope)?;
+    let mut args = vec!["resolve", "-am"];
+    args.extend(scope.iter().map(String::as_str));
+    let result = cli::run_p4(env, &args, None)?;
+    let after = unresolved_files(env, scope)?;
     Ok(P4AutoResolveSummary {
         resolved: before.difference(&after).count(),
         remaining: after.len(),
@@ -106,28 +99,101 @@ fn auto_resolve_files(env: &P4Env, client: &str) -> AppResult<P4AutoResolveSumma
     })
 }
 
+fn latest_specs(root: &str, paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| workspace_file_spec(root, path))
+        .collect()
+}
+
+pub fn sync_count(
+    connection: &P4Connection,
+    paths: &[String],
+    request: Option<&P4GetRevision>,
+) -> AppResult<u64> {
+    let env = env_for(connection);
+    let (specs, flags) = if let Some(request) = request {
+        if !paths.is_empty() || request.mode != "latest" {
+            return Err(AppError::msg("Choose one Get Latest scope."));
+        }
+        let (specs, _, flags) = revision_specs(&env, &connection.root, request)?;
+        (specs, flags)
+    } else {
+        (latest_specs(&connection.root, paths), SyncFlags::default())
+    };
+    let mut count = 0_u64;
+    for chunk in sync_batches(&specs) {
+        count = count
+            .checked_add(estimate_batch(&env, chunk, flags)?)
+            .ok_or_else(unknown_count)?;
+    }
+    const JS_MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    if count > JS_MAX_SAFE_INTEGER {
+        return Err(unknown_count());
+    }
+    Ok(count)
+}
+
+fn unknown_count() -> AppError {
+    AppError::msg("Perforce could not determine the number of files to sync.")
+}
+
+fn estimate_batch(env: &P4Env, paths: &[String], flags: SyncFlags) -> AppResult<u64> {
+    let args = sync_args(paths, false, true, flags);
+    let refs: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut estimate = SyncEstimate::default();
+    let success = cli::run_p4_stream(env, &refs, |line| estimate.record(line))?;
+    estimate.finish(success).ok_or_else(unknown_count)
+}
+
+// Only an explicit workspace update has no file arguments.
+fn sync_batches(paths: &[String]) -> impl Iterator<Item = &[String]> {
+    paths
+        .is_empty()
+        .then_some(paths)
+        .into_iter()
+        .chain(revision_batches(paths))
+}
+
 pub fn sync(
     connection: &P4Connection,
     paths: &[String],
     auto_resolve: bool,
-    progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str),
 ) -> AppResult<P4SyncResult> {
-    let paths: Vec<_> = paths
-        .iter()
-        .map(|path| workspace_file_spec(&connection.root, path))
-        .collect();
+    let paths = latest_specs(&connection.root, paths);
     let env = env_for(connection);
     let mut output = SyncOutput::default();
-    let success = sync_paths(
-        &env,
-        &paths,
-        SyncFlags::default(),
-        "",
-        progress,
-        &mut output,
-    )?;
+    let mut success = true;
+    for chunk in sync_batches(&paths) {
+        if !sync_paths(
+            &env,
+            chunk,
+            SyncFlags::default(),
+            "",
+            &mut progress,
+            &mut output,
+        )? {
+            success = false;
+            break;
+        }
+    }
     let auto_resolve = if success && auto_resolve {
-        Some(auto_resolve_files(&env, &connection.client)?)
+        let mut scope = paths;
+        if scope.is_empty() {
+            if !valid_client_name(&connection.client) {
+                return Err(AppError::msg("Choose a valid workspace."));
+            }
+            scope.push(format!("//{}/...", connection.client));
+        }
+        let mut summary = P4AutoResolveSummary::default();
+        for chunk in revision_batches(&scope) {
+            let result = auto_resolve_files(&env, chunk)?;
+            summary.resolved += result.resolved;
+            summary.remaining += result.remaining;
+            summary.failed |= result.failed;
+        }
+        Some(summary)
     } else {
         None
     };
@@ -144,23 +210,22 @@ pub enum RevisionOutput {
     Summary(SyncSummary),
 }
 
-pub fn get_revision(
-    connection: &P4Connection,
+fn revision_specs(
+    env: &P4Env,
+    root: &str,
     request: &P4GetRevision,
-    mut progress: impl FnMut(&str),
-) -> AppResult<RevisionOutput> {
+) -> AppResult<(Vec<String>, String, SyncFlags)> {
     if request.force && request.safe {
         return Err(AppError::msg(
             "Choose either force overwrite or safe update.",
         ));
     }
-    let env = env_for(connection);
     let targets = if let Some(id) = &request.change_id {
         if !request.paths.is_empty() || request.recursive || !request.targets.is_empty() {
             return Err(AppError::msg("Choose paths or a changelist."));
         }
         let id = require_revision_number(id, "Choose a numbered changelist.")?.to_string();
-        mapped_change_files(&env, &id)?
+        mapped_change_files(env, &id)?
             .into_iter()
             .map(|path| P4RevisionPath {
                 path,
@@ -193,21 +258,27 @@ pub fn get_revision(
     let suffix = revision_suffix(&request.mode, &request.value, exact)?;
     let paths = targets
         .iter()
-        .map(|target| revision_file_spec(&connection.root, &target.path, target.recursive, &suffix))
+        .map(|target| revision_file_spec(root, &target.path, target.recursive, &suffix))
         .collect::<AppResult<Vec<_>>>()?;
     let flags = SyncFlags {
         force: request.force,
         safe: request.safe,
         preview: request.preview,
     };
+    Ok((paths, suffix, flags))
+}
+
+pub fn get_revision(
+    connection: &P4Connection,
+    request: &P4GetRevision,
+    mut progress: impl FnMut(&str),
+) -> AppResult<RevisionOutput> {
+    let env = env_for(connection);
+    let (paths, suffix, flags) = revision_specs(&env, &connection.root, request)?;
     let mut output = String::new();
     let mut summary = SyncOutput::default();
     let mut success = true;
-    // Keep argument lists short even for large changelists on Windows.
-    let mut remaining = paths.as_slice();
-    while !remaining.is_empty() {
-        let (chunk, rest) = next_batch(remaining);
-        remaining = rest;
+    for chunk in revision_batches(&paths) {
         if request.preview {
             progress("Previewing");
             let text = run_owned(&env, &sync_args(chunk, false, false, flags), None)?;
@@ -407,17 +478,24 @@ pub(super) fn file_at(path: &str, suffix: &str) -> String {
 
 const SYNC_ARG_BYTES: usize = 16_384;
 
-fn next_batch(paths: &[String]) -> (&[String], &[String]) {
-    let mut arg_bytes = 0;
-    let count = paths
-        .iter()
-        .take_while(|path| {
-            arg_bytes += path.len() + 3;
-            arg_bytes <= SYNC_ARG_BYTES
-        })
-        .count()
-        .max(1);
-    paths.split_at(count)
+fn revision_batches(mut paths: &[String]) -> impl Iterator<Item = &[String]> {
+    std::iter::from_fn(move || {
+        if paths.is_empty() {
+            return None;
+        }
+        let mut arg_bytes = 0;
+        let count = paths
+            .iter()
+            .take_while(|path| {
+                arg_bytes += path.len() + 3;
+                arg_bytes <= SYNC_ARG_BYTES
+            })
+            .count()
+            .max(1);
+        let (chunk, rest) = paths.split_at(count);
+        paths = rest;
+        Some(chunk)
+    })
 }
 
 fn sync_paths(
@@ -435,8 +513,8 @@ fn sync_paths(
     #[cfg(windows)]
     let total = plan.total;
     #[cfg(not(windows))]
-    let total = match run_owned(env, &sync_args(paths, false, true, flags), None) {
-        Ok(estimate) => sync_estimate_files(&estimate),
+    let total = match estimate_batch(env, paths, flags) {
+        Ok(estimate) => Some(estimate),
         Err(error) if error.is_cancelled() => return Err(error),
         Err(_) => None,
     };
@@ -529,14 +607,14 @@ fn sync_args(paths: &[String], parallel: bool, estimate: bool, flags: SyncFlags)
         args.extend(["-vsys.rename.max=10".into(), "-vsys.rename.wait=50".into()]);
     }
     args.push("sync".into());
-    if flags.preview {
+    if estimate {
+        args.push("-N".to_string());
+    } else if flags.preview {
         args.extend([
             "-n".to_string(),
             "-m".to_string(),
             (REVISION_PREVIEW_LINES + 1).to_string(),
         ]);
-    } else if estimate {
-        args.push("-N".to_string());
     } else if parallel {
         args.push("--parallel=threads=4".to_string());
     }
@@ -564,6 +642,66 @@ fn parallel_rejected(message: &str) -> bool {
 mod tests {
     use super::super::local_unc_path;
     use super::*;
+
+    #[test]
+    fn latest_estimates_keep_workspace_and_tree_scopes() {
+        let args = |paths: &[String]| {
+            sync_args(
+                &latest_specs(r"C:\work", paths),
+                false,
+                true,
+                SyncFlags::default(),
+            )
+        };
+        assert_eq!(args(&[]), ["sync", "-N"]);
+        assert_eq!(
+            args(&[
+                r"C:\work\...".into(),
+                r"C:\work\a#b.txt".into(),
+                "//depot/a%23b/...".into()
+            ]),
+            [
+                "sync",
+                "-N",
+                r"C:\work\...",
+                r"C:\work\a%23b.txt",
+                "//depot/a%23b/..."
+            ]
+        );
+    }
+
+    #[test]
+    fn latest_revision_estimates_use_recursive_specs_and_never_limit_the_preview() {
+        let connection = P4Connection {
+            root: String::new(),
+            port: String::new(),
+            user: String::new(),
+            client: String::new(),
+            charset: String::new(),
+            stream: None,
+            server: String::new(),
+        };
+        let mut request: P4GetRevision = serde_json::from_value(serde_json::json!({
+            "paths": [], "mode": "latest", "value": "", "force": true, "safe": false,
+            "targets": [{"path": "//depot/art", "recursive": true},
+                        {"path": "//depot/file%23.txt", "recursive": false}],
+            "changelistFilesOnly": false, "removeNotInLabel": false, "preview": true
+        }))
+        .unwrap();
+        let (paths, _, flags) = revision_specs(&env_for(&connection), "", &request).unwrap();
+        assert_eq!(
+            sync_args(&paths, false, true, flags),
+            ["sync", "-N", "-f", "//depot/art/...", "//depot/file%23.txt"]
+        );
+        assert!(sync_count(&connection, &paths, Some(&request)).is_err());
+        request.safe = true;
+        assert!(sync_count(&connection, &[], Some(&request)).is_err());
+        request.force = false;
+        request.mode = "revision".into();
+        request.value = "1".into();
+        assert!(sync_count(&connection, &[], Some(&request)).is_err());
+    }
+
     #[test]
     fn revision_specifiers_match_the_get_revision_dialog() {
         assert_eq!(revision_suffix("latest", "", false).unwrap(), "");
