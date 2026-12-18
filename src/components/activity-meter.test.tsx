@@ -97,9 +97,13 @@ it("cancels only the chosen activity, offers a retry, and keeps pending state on
 
     await act(async () => model.setActiveTab(otherTabId));
     expect(button("3 operations running")).toBeNull();
+    const direct = host.querySelector<HTMLButtonElement>('button[aria-label="Stop Another workspace"]')!;
+    await act(async () => direct.click());
+    expect(cancel).toHaveBeenLastCalledWith(ids.get("Another workspace"));
+    expect(direct.disabled).toBe(true);
     await act(async () => button("Another workspace")!.click());
     expect(button("Cancel Getting revision")).toBeNull();
-    expect(button("Cancel Another workspace")?.disabled).toBe(false);
+    expect(button("Cancelling: Another workspace")?.disabled).toBe(true);
     await act(async () => {
       finishes.forEach(finish => finish());
       model.endActivity(refresh);

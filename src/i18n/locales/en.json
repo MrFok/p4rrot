@@ -55,6 +55,9 @@
     }
   },
   "common": {
+    "resizeColumn": "Resize {{column}} column",
+    "resizeColumnHint": "Drag or use the arrow keys to resize. Double-click or press Enter to reset.",
+    "columnWidth": "{{width}} pixels",
     "loadMore": "Load more",
     "cancel": "Cancel",
     "close": "Close",
@@ -231,6 +234,8 @@
       "new_branch": "New branch",
       "open_in_editor": "Open in editor",
       "open_logs": "Open logs folder",
+      "notifications": "Notifications",
+      "no_notifications": "No recent Get Latest results",
       "open_terminal": "Open terminal",
       "open_repository_folder": "Open repository folder",
       "welcome": "Welcome",
@@ -551,6 +556,8 @@
       "running_other": "{{count}} running",
       "cancelling": "Cancelling: {{name}}",
       "stopping": "Cancelling…",
+      "stop": "Stop",
+      "stopNamed": "Stop {{name}}",
       "cancelNamed": "Cancel {{name}}",
       "cancelUnavailable": "Could not cancel the operation. Try again."
     },

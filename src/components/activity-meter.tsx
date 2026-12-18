@@ -1,6 +1,6 @@
 import { useTranslation } from "@/i18n";
 import { useId, useState } from "react";
-import { LoaderCircleIcon, XIcon } from "lucide-react";
+import { LoaderCircleIcon, SquareIcon, XIcon } from "lucide-react";
 import { Popover } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -18,7 +18,9 @@ export function ActivityMeter() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   if (activities.length === 0) return null;
 
-  const latest = activities[activities.length - 1];
+  const cancellable = activities.filter(item => item.cancellable);
+  const direct = cancellable.length === 1 ? cancellable[0] : null;
+  const latest = direct ?? activities[activities.length - 1];
 
   return (
     <Popover.Root
@@ -30,7 +32,7 @@ export function ActivityMeter() {
       <Popover.Trigger asChild>
         <button
           type="button"
-          className="ml-2 flex h-7 w-40 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted"
+          className="ml-2 flex h-7 w-40 min-w-12 items-center gap-1.5 rounded-md px-1.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted"
           aria-label={
             activities.length === 1
               ? latest.label
@@ -45,6 +47,16 @@ export function ActivityMeter() {
           ) : null}
         </button>
       </Popover.Trigger>
+      {direct && (
+        <HoverTip label={t("desktop.activityMeter.stopNamed", { name: direct.label })}>
+          <Button size="xs" variant="outline" disabled={direct.cancelling}
+            aria-label={t(direct.cancelling ? "desktop.activityMeter.cancelling" : "desktop.activityMeter.stopNamed", { name: direct.label })}
+            onClick={() => void cancelActivity(direct.id)}>
+            {direct.cancelling ? <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" /> : <SquareIcon className="size-3 fill-current" />}
+            {t(direct.cancelling ? "desktop.activityMeter.stopping" : "desktop.activityMeter.stop")}
+          </Button>
+        </HoverTip>
+      )}
       <Popover.Portal>
         <Popover.Content
           align="end"

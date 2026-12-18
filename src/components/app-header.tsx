@@ -2,7 +2,10 @@ import { useWorkspaceActions } from "@/state/use-workspace-actions";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { toast } from "sonner";
 import { diagnosticsApi } from "@/lib/diagnostics";
-import { t, useTranslation } from "@/i18n";
+import { formatDate, t, useTranslation } from "@/i18n";
+import { notificationScope, useSyncNotifications } from "@/lib/sync-notifications";
+import { useP4Pick } from "@/state/p4-context";
+import { Popover } from "radix-ui";
 import {
   useEffect,
   useLayoutEffect,
@@ -13,10 +16,15 @@ import {
   type PointerEvent,
 } from "react";
 import {
+  BellIcon,
   ChevronDownIcon,
+  CircleCheckIcon,
+  InfoIcon,
+  OctagonXIcon,
   PlusIcon,
   ScrollTextIcon,
   SearchIcon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -26,7 +34,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { HoverTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ActivityMeter } from "@/components/activity-meter";
 import { P4Header } from "@/components/p4/p4-header";
 import { VcsIcon } from "@/components/vcs-icon";
@@ -61,20 +69,73 @@ export function AppHeader() {
         {repoOpen && <P4Header />}
         <ActivityMeter />
         <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label={t("desktop.commandPalette.command_palette")} onClick={() => setOpenPanel("palette")}><SearchIcon /></Button>
-        {repoOpen && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={t("desktop.appHeader.open_logs")} onClick={() => {
+        {repoOpen && <SyncNotifications />}
+      </div>
+    </header>
+  );
+}
+
+const notificationIcons = {
+  success: <CircleCheckIcon className="text-diff-add" />,
+  warning: <TriangleAlertIcon className="text-status-warning" />,
+  error: <OctagonXIcon className="text-destructive" />,
+  info: <InfoIcon className="text-muted-foreground" />,
+};
+
+function SyncNotifications() {
+  const { t } = useTranslation();
+  const { connection } = useP4Pick(["connection"]);
+  const client = connection ? notificationScope(connection) : "";
+  const notifications = useSyncNotifications(client);
+  const label = t("desktop.appHeader.notifications");
+
+  return (
+    <Popover.Root key={client}>
+      <HoverTip label={label}>
+        <Popover.Trigger asChild>
+          <Button variant="ghost" size="icon-sm" aria-label={label}>
+            <BellIcon />
+          </Button>
+        </Popover.Trigger>
+      </HoverTip>
+      <Popover.Portal>
+        <Popover.Content
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          aria-label={label}
+          className="z-50 flex max-h-(--radix-popover-content-available-height) w-88 max-w-(--radix-popover-content-available-width) flex-col rounded-lg border bg-popover text-popover-foreground shadow-md"
+        >
+          <h2 className="px-3 py-2 text-sm font-medium">{label}</h2>
+          {notifications.length ? (
+            <ol className="divide-y overflow-y-auto border-t text-sm" aria-live="polite">
+              {notifications.map(({ id, kind, message, timestamp }) => (
+                <li key={id} className="flex items-start gap-2 px-3 py-2">
+                  <span aria-hidden className="mt-0.5 shrink-0 [&_svg]:size-4">{notificationIcons[kind]}</span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{message}</span>
+                  <time className="mt-0.5 shrink-0 text-xs tabular-nums text-muted-foreground"
+                    dateTime={new Date(timestamp).toISOString()} title={formatDate(timestamp, { dateStyle: "medium", timeStyle: "medium" })}>
+                    {formatDate(timestamp, { timeStyle: "short" })}
+                  </time>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="px-3 pb-3 text-sm text-muted-foreground">{t("desktop.appHeader.no_notifications")}</p>
+          )}
+          <div className="border-t p-1">
+            <Popover.Close asChild>
+              <Button variant="ghost" size="sm" className="w-full justify-start gap-2" onClick={() => {
                 void diagnosticsApi.openDirectory().catch(() => toast.error(t("desktop.diagnosticsSettings.could_not_open_the_diagnostics_folder_try_again")));
               }}>
                 <ScrollTextIcon />
+                {t("desktop.appHeader.open_logs")}
               </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("desktop.appHeader.open_logs")}</TooltipContent>
-          </Tooltip>
-        )}
-      </div>
-    </header>
+            </Popover.Close>
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 
