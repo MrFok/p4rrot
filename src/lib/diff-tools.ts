@@ -9,14 +9,14 @@ export type DiffToolSource =
   | { kind: "perforce"; connection: P4Connection; source: P4FileSource }
   | ({ kind: "text" } & TextPair);
 
-export function openDiffEditor(source: DiffToolSource, line: number | null) {
+export function openDiffEditor(source: DiffToolSource, line: number | null, editorId?: string) {
   return source.kind === "git"
     ? gitApi.openFileInEditor(source.repoPath, source.source, line)
-    : invoke<void>("open_diff_document", { source, line, externalDiff: false });
+    : invoke<void>("open_diff_document", { source, line, externalDiff: false, editorId });
 }
 
-export function openExternalDiff(source: DiffToolSource, fingerprint?: string) {
+export function openExternalDiff(source: DiffToolSource, fingerprint?: string, useP4Merge?: boolean) {
   return source.kind === "git"
     ? gitApi.openDifftool(source.repoPath, source.source)
-    : invoke<void>("open_diff_document", { source, line: null, externalDiff: true, fingerprint });
+    : invoke<void>("open_diff_document", { source, line: null, externalDiff: true, fingerprint, useP4Merge });
 }

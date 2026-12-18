@@ -71,7 +71,7 @@ const EDITORS: &[Editor] = &[
         ],
         linux_paths: &["/usr/share/cursor/bin/cursor", "/snap/bin/cursor"],
         lines: LineStyle::Goto,
-        listed: false,
+        listed: true,
         windows_only: false,
     },
     Editor {
@@ -84,7 +84,7 @@ const EDITORS: &[Editor] = &[
         ],
         linux_paths: &[],
         lines: LineStyle::Goto,
-        listed: false,
+        listed: true,
         windows_only: false,
     },
     Editor {

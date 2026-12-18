@@ -14,8 +14,6 @@ import {
 } from "react";
 import {
   ChevronDownIcon,
-  CodeXmlIcon,
-  FolderOpenIcon,
   PlusIcon,
   ScrollTextIcon,
   SearchIcon,
@@ -41,7 +39,7 @@ import type { AppTab } from "@/state/session";
 
 export function AppHeader() {
   useTranslation();
-  const { tabs, activeTab, activeTabId, setActiveTab, closeTab, reorderTabs, openWelcomeTab, openInEditor, revealRepo } = useWorkspaceActions();
+  const { tabs, activeTab, activeTabId, setActiveTab, closeTab, reorderTabs, openWelcomeTab } = useWorkspaceActions();
   const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
   const repoOpen = activeTab.kind === "repo";
   return (
@@ -60,24 +58,10 @@ export function AppHeader() {
       </div>
 
       <div className="flex h-9 items-center gap-1.5 border-y px-2">
-      {repoOpen && <P4Header />}
-      <ActivityMeter />
-      <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label={t("desktop.commandPalette.command_palette")} onClick={() => setOpenPanel("palette")}><SearchIcon /></Button>
-      {repoOpen ? (
-        <>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t("desktop.appHeader.open_in_editor")}
-                onClick={() => void openInEditor()}
-              >
-                <CodeXmlIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("desktop.appHeader.open_in_editor")}</TooltipContent>
-          </Tooltip>
+        {repoOpen && <P4Header />}
+        <ActivityMeter />
+        <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label={t("desktop.commandPalette.command_palette")} onClick={() => setOpenPanel("palette")}><SearchIcon /></Button>
+        {repoOpen && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label={t("desktop.appHeader.open_logs")} onClick={() => {
@@ -88,16 +72,7 @@ export function AppHeader() {
             </TooltipTrigger>
             <TooltipContent>{t("desktop.appHeader.open_logs")}</TooltipContent>
           </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={t("desktop.appHeader.open_repository_folder")} onClick={() => void revealRepo()}>
-                <FolderOpenIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("desktop.sshKeysSettings.open_folder")}</TooltipContent>
-          </Tooltip>
-        </>
-      ) : null}
+        )}
       </div>
     </header>
   );

@@ -11,7 +11,7 @@ import type { DiffToolSource } from "@/lib/diff-tools";
 const actions = vi.hoisted(() => ({invoke:vi.fn(), editor:vi.fn(), diff:vi.fn(), options:vi.fn()}));
 vi.mock("@tauri-apps/api/core", () => ({invoke:actions.invoke}));
 vi.mock("@/lib/git", () => ({gitApi:{openFileInEditor:actions.editor,openDifftool:actions.diff},errorMessage:String}));
-vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({prefs:{diffSplit:false,diffIgnoreWhitespace:false},setDiffOptions:actions.options})}));
+vi.mock("@/state/workspace-context", () => ({useWorkspacePick:() => ({prefsReady:true,prefs:{editorId:"zed",diffSplit:false,diffIgnoreWhitespace:false},setDiffOptions:actions.options})}));
 let root: Root, container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
@@ -32,7 +32,18 @@ it("opens the selected historical revision rather than a worktree path", async (
   await click("Hide whitespace changes");expect(actions.options).toHaveBeenCalledWith({ignoreWhitespace:true});
 });
 
-it("passes Perforce revisions and stream text to the same external actions", async () => {
+it("binds the Perforce editor launch to the displayed editor and revision", async () => {
+  const source: DiffToolSource = {
+    kind: "perforce",
+    connection: { root: "/work", user: "user", client: "client", port: "", charset: "", stream: null, server: "" },
+    source: { kind: "revision", path: "//depot/file.txt", revision: "3" },
+  };
+  await render(source);
+  await click("Open in editor");
+  expect(actions.invoke).toHaveBeenCalledWith("open_diff_document", { source, line: 12, externalDiff: false, editorId: "zed" });
+});
+
+it("passes stream text to the external actions", async () => {
   const source:DiffToolSource = {kind:"text",path:"stream.txt",before:"old",after:"new"};
   await render(source);await click("Open in editor");
   expect(actions.invoke).toHaveBeenCalledWith("open_diff_document",{source,line:12,externalDiff:false});
@@ -47,18 +58,14 @@ it("keeps external actions for images and binary files without text-only control
   await click("Open in diff tool");expect(actions.diff).toHaveBeenCalledOnce();
 });
 
-it("offers compact review only when controlled and leaves split preferences intact", async () => {
-  const change = vi.fn();
-  await act(async () => root.render(<TooltipProvider><DiffToolbar textual compact={false} onCompact={change} /></TooltipProvider>));
+it("saves compact review without changing the preferred full layout", async () => {
+  await act(async () => root.render(<TooltipProvider><DiffToolbar textual compact={false} /></TooltipProvider>));
   await click("Compact");
-  expect(change).toHaveBeenCalledWith(true);
-  expect(actions.options).not.toHaveBeenCalled();
+  expect(actions.options).toHaveBeenCalledExactlyOnceWith({ compact: true });
 });
 
 it("switches from compact to full split even when unified was preferred", async () => {
-  const change = vi.fn(), split = vi.fn();
-  await act(async () => root.render(<TooltipProvider><DiffToolbar textual compact onCompact={change} onSplit={split} /></TooltipProvider>));
+  await act(async () => root.render(<TooltipProvider><DiffToolbar textual compact /></TooltipProvider>));
   await click("Side by side");
-  expect(change).toHaveBeenCalledWith(false);
-  expect(split).toHaveBeenCalledWith(true);
+  expect(actions.options).toHaveBeenCalledExactlyOnceWith({ split: true, compact: false });
 });

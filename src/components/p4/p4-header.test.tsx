@@ -21,7 +21,7 @@ vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({ prefs, 
 vi.mock("@/state/p4-context", () => ({ useP4: () => ({ connection: { client: "example" }, ...workspace, sync }) }));
 let root: Root, container: HTMLDivElement;
 async function render() { await act(async () => root.render(<TooltipProvider><P4Header /></TooltipProvider>)); }
-async function open() { await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Get latest"]')!.click()); }
+async function open() { await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Get latest for entire workspace"]')!.click()); }
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); setLanguagePreference("en"); vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); vi.clearAllMocks(); prefs = { ...defaultPrefs }; container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
 afterEach(async () => { workspace.busy = false; await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
