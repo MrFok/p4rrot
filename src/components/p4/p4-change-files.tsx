@@ -1,4 +1,5 @@
 import { ChangeItems, FileItems } from "./p4-menu-items";
+import { revealFile } from "@/lib/p4-navigation";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { FileTextIcon, GitBranchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -80,12 +81,13 @@ export function ChangeMetadata({ meta }: { meta: P4Changelist }) {
 
 const fileRowHeight = 26;
 
-export function P4ChangeFiles({ detail, file, loading = false, binaryPath, onSelect, onStream, onOverview }: {
+export function P4ChangeFiles({ detail, file, loading = false, binaryPath, onSelect, onOpen, onStream, onOverview }: {
   detail: P4Changelist | null;
   file: string | null;
   loading?: boolean;
   binaryPath?: string;
   onSelect: (path: string) => void;
+  onOpen?: (path: string, revision: string) => void;
   onStream?: () => void;
   onOverview?: () => void;
 }) {
@@ -134,7 +136,11 @@ export function P4ChangeFiles({ detail, file, loading = false, binaryPath, onSel
                 "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted/70",
                 file === item.depotPath && "p4-selected-row",
               )}
-              onClick={() => onSelect(item.depotPath)}
+              onClick={event => {
+                if (event.ctrlKey || event.metaKey) revealFile(item.depotPath);
+                else onSelect(item.depotPath);
+              }}
+              onDoubleClick={() => onOpen?.(item.depotPath, item.rev)}
             >
               <FileStatusIcon status={item.status || p4ActionStatus(item.action)} />
               <span className="flex min-w-0 flex-1 items-center gap-1.5" title={item.depotPath}>

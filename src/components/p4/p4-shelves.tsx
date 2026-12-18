@@ -1,5 +1,7 @@
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { ChangeItems, FileItems } from "./p4-menu-items";
+import { openP4File } from "@/lib/p4-open-file";
+import { revealFile } from "@/lib/p4-navigation";
 import { useHistoryCache } from "./p4-tree-cache";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { RestoreShelfDialog } from "./p4-restore-shelf-dialog";
@@ -199,7 +201,10 @@ function ShelfBrowser() {
                     <span className="min-w-0 flex-1 truncate">{t("p4.streamWork.shelved")}</span>
                     <P4StreamName path={detail.shelvedStream.path} />
                   </button> : null}
-                  {detail.files.map(entry => <ContextMenu key={entry.depotPath}><ContextMenuTrigger asChild><button type="button" aria-label={entry.depotPath} onClick={() => setFile(entry.depotPath)} className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
+                  {detail.files.map(entry => <ContextMenu key={entry.depotPath}><ContextMenuTrigger asChild><button type="button" aria-label={entry.depotPath}
+                    onClick={event => event.ctrlKey || event.metaKey ? revealFile(entry.depotPath) : setFile(entry.depotPath)}
+                    onDoubleClick={() => void openP4File(connection, { kind: "shelf", path: entry.depotPath, changeId: detail.id })}
+                    className={cn("flex h-7 w-full items-center gap-2 px-3 text-left text-xs hover:bg-muted/50", file === entry.depotPath && "bg-muted/60")}>
                     <FileStatusIcon status={p4ActionStatus(entry.action)} />
                     <ShelfFilePath path={entry.depotPath} directory={directory} rev={entry.rev} />
                   </button></ContextMenuTrigger><ContextMenuContent>

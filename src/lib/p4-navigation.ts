@@ -3,6 +3,16 @@ import type { P4ChangePage, P4Changelist } from "@/types/p4";
 export type TreeRequest = { mode: "workspace" | "depot"; historyPath?: string };
 const navigation = new EventTarget();
 
+export function revealFile(path: string) {
+  navigation.dispatchEvent(new CustomEvent("locate", { detail: path }));
+}
+
+export function onRevealFile(handler: (path: string) => void) {
+  const listener = (event: Event) => handler((event as CustomEvent<string>).detail);
+  navigation.addEventListener("locate", listener);
+  return () => navigation.removeEventListener("locate", listener);
+}
+
 export function showTree(mode: TreeRequest["mode"], historyPath?: string) {
   navigation.dispatchEvent(new CustomEvent<TreeRequest>("show", { detail: { mode, historyPath } }));
 }

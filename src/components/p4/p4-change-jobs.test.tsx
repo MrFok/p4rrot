@@ -11,6 +11,9 @@ import { P4ChangeDialog, type ChangeDialogRequest } from "./p4-change-dialog";
 const api = vi.hoisted(() => ({ changeJobs: vi.fn(), searchJobs: vi.fn(), jobDetail: vi.fn(), jobChanges: vi.fn(), describe: vi.fn() }));
 vi.mock("@/lib/p4", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/p4")>(), p4Api: api }));
 const connection = { root: "/sample", port: "example.test:1666", user: "sample", client: "sample", charset: "", stream: null, server: "fixture" };
+function savedJobDefaults() {
+  return Object.keys(localStorage).filter(key => key.startsWith("p4rrot.fixStatus.")).map(key => localStorage.getItem(key));
+}
 const close = vi.fn();
 const confirm = vi.fn(async () => true);
 let root: Root;
@@ -181,7 +184,7 @@ it("searches on Enter without submitting and confirms only the reviewed fixes", 
     { id: "issue-11", status: "resolved" }, { id: "issue-12", status: "resolved" },
   ] });
   expect(close).toHaveBeenCalledOnce();
-  expect(localStorage.length).toBe(0);
+  expect(savedJobDefaults()).toEqual([]);
 });
 
 it("preserves mixed server statuses until a shared status is explicitly chosen", async () => {
@@ -200,7 +203,7 @@ it("discards removals and default changes on cancel", async () => {
   await click("Unlink issue-11");
   await click("Cancel");
   expect(confirm).not.toHaveBeenCalled();
-  expect(localStorage.length).toBe(0);
+  expect(savedJobDefaults()).toEqual([]);
 });
 
 it("remembers the new-link default for this connection only after successful save", async () => {
@@ -209,9 +212,9 @@ it("remembers the new-link default for this connection only after successful sav
   await chooseChoice(button("Server default (verified)"), "active");
   await click("Save");
   expect(close).not.toHaveBeenCalled();
-  expect(localStorage.length).toBe(0);
+  expect(savedJobDefaults()).toEqual([]);
   await click("Save");
-  expect(localStorage.length).toBe(1);
+  expect(savedJobDefaults()).toEqual(["active"]);
   await open({ id: "43" });
   await click("Unlink issue-11");
   await click("Browse jobs");

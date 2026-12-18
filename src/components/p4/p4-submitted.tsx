@@ -10,6 +10,7 @@ import { DownloadIcon, HistoryIcon } from "lucide-react";
 import { AuthorName, ExactTime } from "@/components/revision-meta";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
 import { P4ChangeFiles } from "@/components/p4/p4-change-files";
+import { openP4File } from "@/lib/p4-open-file";
 import { SubmittedOverview } from "./p4-submitted-overview";
 import { P4Diff } from "@/components/p4/p4-diff";
 import { P4GetRevisionDialog, type P4RevisionTarget } from "@/components/p4/p4-get-revision-dialog";
@@ -419,6 +420,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
         ) : <ResizablePanelGroup {...details} orientation={stacked ? "horizontal" : "vertical"} className="min-h-0 min-w-0">
           <ResizablePanel id="p4-submitted-files" defaultSize={stacked ? "34%" : "32%"} minSize={stacked ? "20%" : "88px"} maxSize={stacked ? "55%" : undefined}>
             <P4ChangeFiles key={selectedSubmitted} detail={detail} file={file} loading={Boolean(selectedSubmitted && !detail)}
+              onOpen={(path, revision) => void openP4File(connection, { kind: "revision", path, revision })}
               binaryPath={diff?.binary ? diff.path : undefined} onSelect={pickFile} onOverview={() => setPicked(null)}
               onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />
           </ResizablePanel>

@@ -206,7 +206,7 @@ export function P4ChangeDialog({
               </Button>
             </HoverTip>
           )}
-          mode={onSubmitFiles ? "submit" : request.mode} change={change} shelf={shelf} loadShelf={loadShelf} />
+          connection={request.connection} mode={onSubmitFiles ? "submit" : request.mode} change={change} shelf={shelf} loadShelf={loadShelf} />
         {onSubmitFiles && change && request.connection && !changed && reviewPaths && reviewPaths.length > 0 &&
           <InlineReview key={shelf?.status === "ready" ? shelf.detail.shelfFingerprint : undefined} change={change} connection={request.connection} selectedPaths={reviewPaths} shelfPaths={shelfPaths} />}
         {connection && (jobs.failed || stale
