@@ -1,5 +1,5 @@
 import { useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { FileStatusIcon } from "@/components/p4/file-status-icon";
+import { fileDecoration } from "@/components/p4/file-status-icon";
 import { FileRevisionNumbers } from "@/components/p4/file-revision-numbers";
 import { FileStatusTip, fileStatusText } from "@/components/p4/file-status-tip";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -15,6 +15,7 @@ import type { P4StatusFlags } from "@/types/p4";
 
 export type PendingFile = P4StatusFlags & {
   depotPath: string;
+  rev?: string;
   action: string;
   shelved: boolean;
   status: string;
@@ -53,6 +54,7 @@ export function PendingFiles({
   selectedShelved,
   className,
   onSelect,
+  onDiff,
   onPointerDown,
   onContextMenu,
   menu,
@@ -65,6 +67,7 @@ export function PendingFiles({
   selectedShelved: boolean;
   className: string;
   onSelect: (event: MouseEvent, path: string) => void;
+  onDiff?: (file: PendingDragFile) => void;
   onPointerDown: (event: ReactPointerEvent, file: PendingDragFile) => void;
   onContextMenu?: (file: PendingDragFile) => void;
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
@@ -81,29 +84,33 @@ export function PendingFiles({
       picked.size > 0
         ? picked.has(rowKey(drag))
         : file.depotPath === selectedPath && file.shelved === selectedShelved;
+    const { icon, nameClassName } = fileDecoration({
+      ...file,
+      stale: file.stale ?? /^Not (latest|synced)$/m.test(file.detail),
+      conflict: file.conflict ?? /^Needs resolve$/m.test(file.detail),
+      otherOpen: file.otherOpen ?? /^Opened by /m.test(file.detail),
+      otherLock: file.otherLock ?? /^Locked by (?!you$)/m.test(file.detail),
+      ourLock: file.ourLock ?? /^Locked by you$/m.test(file.detail),
+    }, file.action === "move/add" ? "add" : p4ActionStatus(file.action));
     const row = (
       <button
         type="button"
+        aria-pressed={active}
         className={cn(
-          "flex h-6 w-full cursor-grab items-center gap-2 rounded-md pr-2 text-left text-xs hover:bg-muted/70",
+          "flex h-6 w-full items-center gap-2 rounded-md pr-2 text-left text-xs hover:bg-muted/70",
           className,
-          active && "bg-muted",
+          active && "p4-selected-row",
         )}
         onClick={(event) => onSelect(event, file.depotPath)}
+        onDoubleClick={() => onDiff?.(drag)}
         onPointerDown={(event) => onPointerDown(event, drag)}
         onContextMenu={() => onContextMenu?.(drag)}
       >
-        <FileStatusIcon status={file.status || p4ActionStatus(file.action)} className="mr-1"
-          haveRev={file.haveRev}
-          openedForEdit={file.openedForEdit}
-          stale={file.stale ?? /^Not (latest|synced)$/m.test(file.detail)}
-          conflict={file.conflict ?? /^Needs resolve$/m.test(file.detail)}
-          otherOpen={file.otherOpen ?? /^Opened by /m.test(file.detail)}
-          otherLock={file.otherLock ?? /^Locked by (?!you$)/m.test(file.detail)}
-          ourLock={file.ourLock ?? /^Locked by you$/m.test(file.detail)}
-          shelved={file.shelved} />
-        <span className="min-w-0 flex-1 truncate font-mono">{depotBase(file.depotPath)}</span>
-        <FileRevisionNumbers file={file} />
+        {icon}
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className={cn("min-w-0 truncate", nameClassName)}>{depotBase(file.depotPath)}</span>
+          <FileRevisionNumbers file={file} />
+        </span>
       </button>
     );
     const text = fileStatusText(file.depotPath, file.detail, file.action);

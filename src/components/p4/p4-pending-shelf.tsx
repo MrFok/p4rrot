@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from "react";
-import { ArchiveRestoreIcon, ChevronDownIcon, GitBranchIcon, Trash2Icon } from "lucide-react";
+import { SendIcon, ArchiveRestoreIcon, ChevronDownIcon, GitBranchIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { useTranslation } from "@/i18n";
@@ -8,7 +8,7 @@ import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
 import type { PendingShelf } from "@/state/p4-session";
 
-export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggle, onUnshelve, onDelete, onDeleteStream, onStream, children }: {
+export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggle, onSubmit, onUnshelve, onDelete, onDeleteStream, onStream, children }: {
   id: string;
   exists: boolean;
   shelf?: PendingShelf;
@@ -16,6 +16,7 @@ export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggl
   busy: boolean;
   load: (id: string, retry?: boolean) => Promise<void>;
   onToggle: () => void;
+  onSubmit?: () => void;
   onUnshelve: () => void;
   onDelete: () => void;
   onDeleteStream?: () => void;
@@ -42,6 +43,7 @@ export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggl
         <ContextMenuTrigger asChild>{header}</ContextMenuTrigger>
         <ContextMenuContent className="min-w-36">
           <ContextMenuItem disabled={busy || (detail && !detail.files.length)} onClick={onUnshelve}><ArchiveRestoreIcon />{t("p4.unshelve")}</ContextMenuItem>
+          {onSubmit && <ContextMenuItem disabled={busy} onSelect={onSubmit}><SendIcon />{t("p4.submitShelf")}</ContextMenuItem>}
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" disabled={busy} onClick={onDelete}><Trash2Icon />{t("p4.delete")}</ContextMenuItem>
         </ContextMenuContent>

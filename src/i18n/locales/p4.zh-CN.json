@@ -1,5 +1,16 @@
 {
+  "diffOpenedBelow": "比较文件夹内已打开的文件",
+  "noOpenedBelow": "此文件夹中没有待提交的工作区文件。",
+  "pinDiff": "在预览标签页打开差异",
+  "syncWorkspace": "获取整个工作区的最新版本",
+  "stackPrevious": "上一个文件",
+  "stackNext": "下一个文件",
+  "diffChoices": "选择差异查看器",
   "jumpChange": "跳转到更改列表...",
+  "changeSearch": {
+    "hint": "输入 #123 或 CL 123 并按 Enter 键跳转到更改列表。",
+    "result": "转到更改列表 #{{id}} · Enter"
+  },
   "goChange": "转到更改列表…",
   "invalidChange": "请输入正整数更改列表编号，例如 123 或 #123。",
   "missingChange": "未找到更改列表。",
@@ -8,6 +19,9 @@
   "clearPending": "清除筛选",
   "noPendingMatches": "没有匹配的更改列表。",
   "review": {
+    "title": "本地审查",
+    "selected": "本地审查 · 已选择 {{count}} 个文件",
+    "selectionChanged": "部分所选文件已不在此来源中。请检查选择后重试。",
     "action": "审查更改列表",
     "description": "本地检查会将已保存或已搁置的更改与基准版本比较。重新核对可检测快照后的更改。",
     "opened": "已打开 · 已保存的文件",
@@ -95,6 +109,9 @@
   "historyWindow": "在新窗口中打开文件历史",
   "diffWindow": "在新窗口中打开差异",
   "readOnlyWindow": "只读",
+  "fileWindow": {
+    "pinnedDiff": "已固定的差异"
+  },
   "recentRevisions": "显示最近 {{count}} 个修订版本",
   "copyRevision": "复制路径和修订号",
   "copyFilePath": "复制路径",
@@ -118,6 +135,7 @@
   "client": "客户端",
   "charset": "字符集",
   "cancel": "取消",
+  "createNumbered": "创建变更列表",
   "save": "保存",
   "nothingToCopy": "没有可复制的内容",
   "copiedPath": "已复制路径",
@@ -200,6 +218,20 @@
   "autoMergeHint": "合并没有冲突的更改，保留尚未解决的冲突。",
   "acceptYoursHint": "保留工作区版本。",
   "acceptTheirsHint": "用传入版本替换工作区版本。",
+  "syncedAt": "已同步 #{{rev}}",
+  "shelfBase": "搁置基线",
+  "shelfAt": "搁置 CL {{id}}",
+  "shelfReview": {
+    "changed": "搁置内容已更改或不可用。请刷新后重新检查。",
+    "completed": "已搁置：{{ids}}。",
+    "stale": "搁置内容或变更列表已更改。请刷新并重新检查后再提交。",
+    "unavailable": "Perforce 无法验证全部搁置内容。请刷新后重新检查，或取消搁置并检查更改后再提交。"
+  },
+  "noBase": "无先前文件",
+  "deletedFile": "已删除",
+  "streamBase": "流基线",
+  "proposedState": "拟议状态",
+  "finishEditing": "请先保存或取消当前变更列表编辑。",
   "incomingRevision": "传入版本",
   "workspaceFile": "工作区文件",
   "syncedRevision": "已同步版本",
@@ -217,6 +249,9 @@
   "submitting": "正在提交",
   "submitChangelist": "提交变更列表",
   "noDifferencesInThisFile": "此文件没有差异",
+  "pendingDiff": {
+    "shelf": "{{path}} · 搁置 #{{change}}"
+  },
   "selectAFileToSeeItsDiff": "选择文件以查看差异",
   "newChangelist": "新建变更列表",
   "createsAnEmptyNumberedChangelistOnThisClient": "在此客户端上创建一个空的编号变更列表。",
@@ -255,6 +290,13 @@
   "copiedChangelist": "已复制变更列表",
   "selectAChangelist": "选择变更列表",
   "noFilesInThisChangelist": "此变更列表中没有文件",
+  "submittedOverview": {
+    "title": "概览",
+    "files": "已更改的文件 ({{count}})",
+    "changedFiles": "已更改的文件",
+    "jobsFailed": "无法加载关联的作业。",
+    "moreJobs": "仅显示前 {{count}} 个关联作业。"
+  },
   "use": "使用",
   "workspaceFolder": "工作区文件夹",
   "folder": "文件夹",
@@ -282,6 +324,9 @@
   "moving": "正在移动",
   "unshelving": "正在取消搁置",
   "shelving": "正在搁置",
+  "shelveReview": {
+    "stale": "已签出的文件或 Stream 定义已更改。请重新检查变更列表后再搁置。"
+  },
   "moved": "已移动",
   "unshelved": "已取消搁置",
   "reverting": "正在还原",
@@ -457,11 +502,27 @@
     "more": "仅显示前 50 个作业。请缩小搜索范围以查看更多结果。"
   },
   "changeDialog": {
+    "file": "文件",
+    "action": "操作",
+    "openFiles": "已打开的文件",
+    "shelveFiles": "待搁置的文件",
+    "submitFiles": "待提交的文件",
+    "shelfFiles": "已搁置的文件",
+    "submitShelfFiles": "待提交的搁置文件",
+    "emptyFiles": "没有文件",
+    "moreFiles": "显示更多文件",
     "editTitle": "编辑变更列表",
     "submitTitle": "提交变更列表",
     "editDescription": "更新此待处理变更列表的描述和关联作业。",
     "defaultDescription": "将默认变更列表及其已签出文件保存为编号变更列表。",
-    "submitDescription": "使用以下描述提交此变更列表中所有已签出的文件。",
+    "submitDescription": "提交前请检查所选文件和关联的作业。",
+    "selectAll": "选择所有待提交文件",
+    "expand": "展开变更列表",
+    "backToPane": "返回窗格",
+    "changedFiles": "已打开的文件已更改，请重新检查列表。",
+    "refreshFiles": "更新列表",
+    "wholeChange": "移动文件或更改流时需要一起提交所有文件。",
+    "moveUnchecked": "将未选中的文件 ({{count}}) 移至默认变更列表。即使提交失败，文件也会保留在那里。",
     "shelvedSubmit": "请先移除此变更列表中的搁置内容，再提交修改。",
     "openedFiles_one": "{{count}} 个已签出文件",
     "openedFiles_other": "{{count}} 个已签出文件",

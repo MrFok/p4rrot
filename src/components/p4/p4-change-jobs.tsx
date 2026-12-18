@@ -1,14 +1,28 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SearchIcon } from "lucide-react";
+import { PlusIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChoiceSelect } from "@/components/ui/choice-select";
 import { Input } from "@/components/ui/input";
-import { JobKey } from "./p4-job-detail";
-import { p4Api } from "@/lib/p4";
+import { HoverTip } from "@/components/ui/tooltip";
+import { JobKey, JobPanel } from "./p4-job-detail";
+import { changeSummary, p4Api } from "@/lib/p4";
 import type { P4ChangeJobs, P4Connection, P4JobPage } from "@/types/p4";
 
-type JobDraft = P4ChangeJobs & { preference: string; savedPreference: string };
+export type JobDraft = P4ChangeJobs & {
+  originalLinks: P4ChangeJobs["links"];
+  preference: string;
+  savedPreference: string;
+};
+
+export async function refreshJobDraft(connection: P4Connection, id: string, draft: JobDraft) {
+  const current = await p4Api.changeJobs(connection, id);
+  if (current.description !== draft.description || current.defaultStatus !== draft.defaultStatus ||
+    current.statuses.length !== draft.statuses.length || current.statuses.some((status, i) => status !== draft.statuses[i]) ||
+    current.links.length !== draft.originalLinks.length || current.links.some(({ id, status }, i) =>
+      id !== draft.originalLinks[i].id || status !== draft.originalLinks[i].status)) return null;
+  return { ...draft, fingerprint: current.fingerprint };
+}
 
 function preferenceKey({ port, user, client }: P4Connection) {
   return "p4rrot.fixStatus." + JSON.stringify([port, user, client]);
@@ -22,19 +36,25 @@ function readPreference(connection: P4Connection, statuses: string[]) {
   return "";
 }
 
-export function useChangeJobs(connection: P4Connection | null | undefined, id: string) {
-  const [draft, setDraft] = useState<JobDraft | null>(null);
-  const [failed, setFailed] = useState(false);
+export function useChangeJobs(connection: P4Connection | null | undefined, id: string, initial?: JobDraft) {
+  const source = JSON.stringify([connection, id]);
+  const [result, setResult] = useState<{ source: string; draft: JobDraft | null }>();
+  const draft = result?.source === source ? result.draft : initial ?? null;
+  const failed = result?.source === source && result.draft === null;
   useEffect(() => {
-    if (!connection) return;
+    if (!connection || initial) return;
     let active = true;
     p4Api.changeJobs(connection, id).then(form => {
       if (!active) return;
       const preference = readPreference(connection, form.statuses);
-      setDraft({ ...form, preference, savedPreference: preference });
-    }, () => { if (active) setFailed(true); });
+      setResult({ source, draft: { ...form, originalLinks: form.links, preference, savedPreference: preference } });
+    }, () => { if (active) setResult({ source, draft: null }); });
     return () => { active = false; };
-  }, [connection, id]);
+  }, [connection, id, initial, source]);
+
+  function setDraft(next: JobDraft) {
+    setResult({ source, draft: next });
+  }
 
   function savePreference() {
     if (!connection || !draft || draft.savedPreference === draft.preference) return;
@@ -48,24 +68,74 @@ export function useChangeJobs(connection: P4Connection | null | undefined, id: s
   return { draft, setDraft, failed, savePreference };
 }
 
-export function ChangeJobs({
-  connection, draft, onChange, disabled,
-}: {
+type ChangeJobsProps = {
   connection: P4Connection;
   draft: JobDraft;
   onChange: (next: JobDraft) => void;
   disabled: boolean;
-}) {
+};
+
+export function ChangeJobs(props: ChangeJobsProps) {
+  return <JobFields key={JSON.stringify([props.connection, props.draft.fingerprint])} {...props} />;
+}
+
+const summaryLimit = 24;
+const summaryBatchSize = 3;
+
+function useJobTitles(connection: P4Connection, links: JobDraft["links"]) {
+  const [source] = useState(() => ({
+    connection,
+    ids: [...new Set(links.slice(0, summaryLimit).map(link => link.id))]
+      .filter(id => /^[\p{L}\p{N}_.-]+$/u.test(id) && new TextEncoder().encode(id).length <= 256),
+  }));
+  const [titles, setTitles] = useState(() => new Map<string, string>());
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      for (let i = 0; active && i < source.ids.length; i += summaryBatchSize) {
+        const batch = source.ids.slice(i, i + summaryBatchSize);
+        let page: P4JobPage;
+        try {
+          page = await p4Api.searchJobs(source.connection, batch.join("|"));
+        } catch {
+          continue;
+        }
+        if (!active) return;
+        const found = page.jobs.filter(job => batch.includes(job.id))
+          .map(job => [job.id, changeSummary(job.description)] as const);
+        if (found.length) setTitles(current => new Map([...found, ...current]));
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [source]);
+
+  function remember(job: P4JobPage["jobs"][number]) {
+    setTitles(current => new Map(current).set(job.id, changeSummary(job.description)));
+  }
+  return { titles, remember };
+}
+
+function JobFields({ connection, draft, onChange, disabled }: ChangeJobsProps) {
   const { t } = useTranslation();
   const defaultId = useId();
   const statusId = useId();
   const [override, setOverride] = useState("");
   const [browsing, setBrowsing] = useState(false);
+  const browseLabel = t(browsing ? "p4.jobs.hide" : "p4.jobs.browse");
+  const panelId = useId();
+  const [detail, setDetail] = useState<{ id: string; source: string; trigger: HTMLButtonElement } | null>(null);
+  function jobKey(id: string, source: "linked" | "search") {
+    return <JobKey id={id} disabled={disabled} panelId={panelId}
+      selected={detail?.id === id && detail.source === source}
+      onSelect={trigger => setDetail(trigger && { id, source, trigger })} />;
+  }
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<P4JobPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const { links, statuses, preference, defaultStatus } = draft;
+  const { titles, remember } = useJobTitles(connection, links);
   const selected = new Set(links.map(link => link.id));
   const options = statuses.map(value => ({ value, label: value === "same" ? t("p4.jobs.same") : value }));
   const mixed = links.some(link => link.status !== links[0].status);
@@ -88,35 +158,42 @@ export function ChangeJobs({
 
   return (
     <section className="grid min-w-0 gap-2 border-t pt-3 text-xs">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-1">
         <h3 className="font-medium">{t("p4.jobs.title", { count: links.length })}</h3>
-        <Button variant="outline" size="sm" disabled={disabled} aria-expanded={browsing} onClick={() => {
-          if (!browsing && !page) void search();
-          setBrowsing(!browsing);
-        }}>
-          <SearchIcon />{t(browsing ? "p4.jobs.hide" : "p4.jobs.browse")}
-        </Button>
+        <HoverTip label={browseLabel}>
+          <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={browseLabel} aria-expanded={browsing} onClick={() => {
+            if (!browsing && !page) void search();
+            if (browsing && detail?.source === "search") setDetail(null);
+            setBrowsing(!browsing);
+          }}>
+            {browsing ? <XIcon /> : <PlusIcon />}
+          </Button>
+        </HoverTip>
       </div>
       {links.length > 0 && (
-        <div className="grid gap-1">
-          <div className="grid max-h-32 gap-1 overflow-y-auto">
-            {links.map(link => (
-              <div key={link.id} className="flex min-w-0 items-center justify-between gap-2">
-                <JobKey connection={connection} id={link.id} disabled={disabled} />
-                {mixed && <span className="ml-auto text-muted-foreground">{link.status === "same" ? t("p4.jobs.same") : link.status}</span>}
+        <div className="grid max-h-32 min-w-0 grid-cols-1 gap-1 overflow-y-auto overscroll-y-none">
+          {links.map(link => {
+            const title = titles.get(link.id);
+            return (
+              <div key={link.id} className="flex min-w-0 items-center gap-2">
+                <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(0,1fr)] items-center gap-2">
+                  {jobKey(link.id, "linked")}
+                  {title && <span className="truncate text-muted-foreground" title={title}>{title}</span>}
+                </div>
+                {mixed && <span className="text-muted-foreground">{link.status === "same" ? t("p4.jobs.same") : link.status}</span>}
                 <Button variant="ghost" size="xs" disabled={disabled} aria-label={t("p4.jobs.remove", { id: link.id })}
                   onClick={() => onChange({ ...draft, links: links.filter(item => item.id !== link.id) })}>
                   {t("p4.jobs.unlink")}
                 </Button>
               </div>
-            ))}
-          </div>
+            );
+          })}
         </div>
       )}
       {browsing && (
         <>
           <div className="flex items-center gap-2">
-            <Input type="search" className="h-8 min-w-0" maxLength={1024} value={query} disabled={disabled || loading}
+            <Input type="search" autoFocus className="h-8 min-w-0" maxLength={1024} value={query} disabled={disabled} readOnly={loading}
               aria-label={t("p4.jobs.query")} placeholder={t("p4.jobs.query")}
               onChange={event => { setQuery(event.target.value); setPage(null); setFailed(false); }}
               onKeyDown={event => {
@@ -133,17 +210,21 @@ export function ChangeJobs({
           {loading && <p role="status">{t("p4.jobs.loading")}</p>}
           {failed && <p role="alert" className="text-destructive">{t("p4.jobs.searchFailed")}</p>}
           {page && (
-            <div className="grid max-h-40 gap-1 overflow-y-auto">
+            <div className="grid max-h-40 gap-1 overflow-y-auto overscroll-y-none">
               {!page.jobs.length && <p role="status">{t("p4.jobs.empty")}</p>}
               {page.jobs.map(job => (
                 <div key={job.id} className="flex min-w-0 items-center gap-2 border-b py-1">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2"><JobKey connection={connection} id={job.id} disabled={disabled} /><span className="truncate">{job.status}</span></div>
+                    <div className="flex items-center gap-2">{jobKey(job.id, "search")}<span className="truncate">{job.status}</span></div>
                     <p className="truncate text-muted-foreground" title={job.description}>{job.description}</p>
                   </div>
                   <Button size="xs" variant="outline" disabled={disabled || !newStatus || selected.has(job.id)}
                     aria-label={selected.has(job.id) ? undefined : t("p4.jobs.linkJob", { id: job.id })}
-                    onClick={() => newStatus && onChange({ ...draft, links: [...links, { id: job.id, status: newStatus }] })}>
+                    onClick={() => {
+                      if (!newStatus) return;
+                      remember(job);
+                      onChange({ ...draft, links: [...links, { id: job.id, status: newStatus }] });
+                    }}>
                     {t(selected.has(job.id) ? "p4.jobs.linked" : "p4.jobs.link")}
                   </Button>
                 </div>
@@ -153,6 +234,10 @@ export function ChangeJobs({
           )}
         </>
       )}
+      {detail && <div id={panelId}><JobPanel key={detail.id} connection={connection} id={detail.id} close={() => {
+        setDetail(null);
+        detail.trigger.focus();
+      }} /></div>}
       {(browsing || links.length > 0) && (options.length ? (
         <div className="grid grid-cols-2 gap-3 border-t pt-3">
           <div className="grid min-w-0 content-end gap-1.5">

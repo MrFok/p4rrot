@@ -116,7 +116,10 @@ it("requires a fresh path confirmation for stream-only shelf removal",async()=>{
 
 it.each([false,true])("explains the shelf submit restriction with openedStream=%s before attempting a submit",async(openedStream)=>{
   const submit=vi.fn(async()=>true),manage=vi.fn();
-  await render(<P4ChangeDialog request={{id:"42",description:"Update mappings",mode:"submit"}} openedCount={1} openedStream={openedStream} shelved available busy={false} onConfirm={submit} onClose={closed} onManageShelf={manage}/>);
+  const detail = { id: "42", description: "Update mappings", user: "sample", client: "sample", status: "pending",
+    time: 0, files: [], shelved: true, shelfFingerprint: "reviewed" };
+  await render(<P4ChangeDialog request={{id:"42",description:"Update mappings",mode:"submit"}} openedCount={1} openedStream={openedStream}
+    shelved shelf={{ status: "ready", detail }} available busy={false} onConfirm={submit} onClose={closed} onManageShelf={manage}/>);
   expect(button("Submit changelist").disabled).toBe(true);expect(document.querySelector('[role="alert"]')?.textContent).toContain("shelved content");
   await click("Delete shelf");expect(manage).toHaveBeenCalledOnce();expect(submit).not.toHaveBeenCalled();
 });

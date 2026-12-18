@@ -1,7 +1,7 @@
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { onWorkspaceAction } from "@/lib/p4-navigation";
 import { CopyItem, FileItems } from "./p4-menu-items";
-import { useHistoryCache } from "./p4-tree-cache";
+import { useHistoryCache, usePendingDraft } from "./p4-tree-cache";
 import { pendingGroups } from "@/lib/change-groups";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
 import { P4StreamName } from "./p4-path-labels";
@@ -9,14 +9,17 @@ import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-strea
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { LockIcon, LockOpenIcon, HistoryIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
+import { ExpandIcon, LockIcon, LockOpenIcon, HistoryIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronDownIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, PlusIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeBadge } from "@/components/p4/change-badge";
+import { ChangeContents } from "./p4-change-contents";
 import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { PendingFiles, openedSelection, rowKey, type PendingFile, type PendingDragFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
+import { P4DiffStack, type DiffEntry } from "./p4-diff-stack";
+import { useDiffShortcut } from "./use-diff-shortcut";
 import { PreviewToggle } from "./p4-preview-controls";
-import { PresubmitReviewDialog } from "./p4-presubmit-review-dialog";
 import { P4Resolve } from "@/components/p4/p4-resolve";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,9 +43,14 @@ import { changeSummary, p4ActionStatus } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
+import { useShelfReview } from "./use-shelf-review";
 import { pendingChangeDescription } from "@/state/p4-session";
 import type { P4Changelist } from "@/types/p4";
 import { t, useTranslation } from "@/i18n";
+
+function pendingSource({ change, path, shelved }: PendingDragFile): DiffEntry["source"] {
+  return shelved ? { kind: "shelf", path, changeId: change } : { kind: "opened", path };
+}
 
 export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }: { jump?: P4Changelist; onJumpHandled?: () => void; showHistory: boolean; onToggleHistory: () => void }) {
   const panels = usePanelGroupLayout("p4Pending");
@@ -57,6 +65,10 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     "submitShelf",
   ]);
   const cache = useHistoryCache()?.pending;
+  const [editor, setEditor] = usePendingDraft(p4.connection);
+  const [preview, setPreview] = useState<"edit" | "diff">("edit");
+  const editing = editor && editor.request.connection === p4.connection ? editor : undefined;
+  const editChange = editing && p4.pending.find(change => change.id === editing.request.id);
   const [saved] = useState(() => p4.connection ? cache?.get(p4.connection) : undefined);
   const [grouped, setGrouped] = useState(saved?.grouped ?? false);
   const [filter, setFilter] = useState(saved?.filter ?? "");
@@ -65,7 +77,10 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     return shelf?.status === "ready" ? shelf.detail.files : [];
   });
   const [removeStream, setRemoveStream] = useState<string | null>(null);
-  const [overwrite, setOverwrite] = useState<{ ids: string[]; run: () => void; connection: typeof p4.connection } | null>(null);
+  const [shelving, setShelving] = useState<{ change: P4Changelist; connection: typeof p4.connection } | null>(null);
+  const shelfTarget = shelving && shelving.connection === p4.connection
+    ? shelving.change : undefined;
+  const [overwrite, setOverwrite] = useState<{ ids: string[]; files: { change: string; path: string }[]; connection: typeof p4.connection } | null>(null);
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const [creating, setCreating] = useState(false);
@@ -76,11 +91,16 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const [revertRequest, setRevertRequest] = useState<RevertRequest | null>(null);
   const [restore, setRestore] = useState<{id: string; files?: string[]; detail?: P4Changelist; connection: string} | null>(null);
   const connectionKey = JSON.stringify(p4.connection);
-  const [review, setReview] = useState<{ change: P4Changelist; connectionKey: string } | null>(null);
   const restoring = restore?.connection === connectionKey ? restore : null;
-  const [deletingShelf, setDeletingShelf] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; connection: string }>();
+  const [expandedDraft, setExpandedDraft] = useState<ChangeDialogRequest>();
   const [resolving, setResolving] = useState<{ change: string; path: string } | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const navigation = JSON.stringify([connectionKey, p4.selectedChange, p4.selectedFile, p4.selectedShelved]);
+  const [stack, setStack] = useState<{ navigation: string; picked: Set<string>; files: DiffEntry[] }>();
+  if (stack && (jump || stack.navigation !== navigation || stack.picked !== picked || preview === "edit")) {
+    setStack(undefined);
+  }
   const [fileViewport, setFileViewport] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!saved || !fileViewport || !p4.connection || !cache || cache.get(p4.connection) !== saved) return;
@@ -99,10 +119,17 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const canDeleteChange = changeToDelete != null && !changeToDelete.shelved && !changeToDelete.stream && !changeToDelete.shelvedStream && changeToDelete.files.length === 0;
   const dialogChange = changeDialog ? p4.pending.find((change) => change.id === changeDialog.id) : null;
 
+  const dialogShelf = dialogChange ? p4.pendingShelves[dialogChange.id] : undefined;
   const selected = groups.flatMap(group => group.changes).find(change => change.id === p4.selectedChange);
   const selectedShelf = p4.pendingShelves[p4.selectedChange];
   const needsShelf = selected?.shelved && (!p4.selectedFile || p4.selectedShelved);
-  const { loadPendingShelf } = p4;
+  const { loadPendingShelf, pendingShelves } = p4;
+  const submitReview = useShelfReview(changeDialog, changeDialog?.mode === "submitShelf" && dialogChange?.shelved ? [dialogChange.id] : [], pendingShelves, loadPendingShelf);
+  const shelfFingerprint = changeDialog && submitReview.ready ? submitReview.fingerprints.get(changeDialog.id) : undefined;
+  const replacing = useShelfReview(shelving, shelfTarget?.shelved ? [shelfTarget.id] : [], pendingShelves, loadPendingShelf);
+  const batch = useShelfReview(overwrite, overwrite && overwrite.connection === p4.connection ? overwrite.ids : [], pendingShelves, loadPendingShelf);
+  const deleting = useShelfReview(deleteTarget, deleteTarget?.connection === connectionKey ? [deleteTarget.id] : [], pendingShelves, loadPendingShelf);
+  const deleteFingerprint = deleteTarget && deleting.ready ? deleting.fingerprints.get(deleteTarget.id) : undefined;
   useEffect(() => {
     if (selected && needsShelf && !selectedShelf) void loadPendingShelf(selected.id);
   }, [loadPendingShelf, needsShelf, selected, selectedShelf]);
@@ -113,20 +140,35 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   }
 
   function openChangeDialog(change: P4Changelist, mode: ChangeDialogRequest["mode"]) {
-    setChangeDialog({
+    if (editing && (mode === "edit" || editing.request.id === change.id)) {
+      setDiffHidden(false);
+      setPreview("edit");
+      if (mode === "submit") setExpandedDraft(editing.request);
+      if (mode === "submitShelf" || editing.request.id !== change.id) toast.info(t("p4.finishEditing"));
+      return;
+    }
+    const request = {
       id: change.id,
       connection: p4.connection,
       savedDescription: change.description,
       description: pendingChangeDescription(p4, change.id),
       mode,
-    });
+    };
+    if (mode !== "edit") return setChangeDialog(request);
+    setEditor({ request });
+    setDiffHidden(false);
+    setPreview("edit");
   }
 
   useEffect(() => onWorkspaceAction("submit", () => {
     if (!p4.busy && selected && (selected.files.length || selected.stream)) {
-      setChangeDialog({ id: selected.id, connection: p4.connection, savedDescription: selected.description, description: pendingChangeDescription(p4, selected.id), mode: "submit" });
+      if (editing?.request.id === selected.id) {
+        setDiffHidden(false);
+        setPreview("edit");
+        setExpandedDraft(editing.request);
+      } else setChangeDialog({ id: selected.id, connection: p4.connection, savedDescription: selected.description, description: pendingChangeDescription(p4, selected.id), mode: "submit" });
     }
-  }), [p4, selected]);
+  }), [p4, selected, editing]);
 
   function closeResolution() {
     setResolving(null);
@@ -139,7 +181,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     anchor.current = null;
   }
 
-  if (jump && filter) {
+  if (jump && (filter || picked.size)) {
     setFilter("");
     setPicked(new Set());
   }
@@ -155,6 +197,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   }, [jump, fileViewport, onJumpHandled, setExpanded]);
 
   function toggleShelved(id: string) {
+    setStack(undefined);
     setShelvedOpen((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -178,6 +221,8 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   }
 
   function focusChange(id: string) {
+    setPicked(new Set());
+    anchor.current = null;
     if (p4.resolveRequest) p4.dismissResolveRequest(p4.resolveRequest.id);
     setExpanded((current) => new Set(current ?? openChanges).add(id));
     if (id !== p4.selectedChange) setResolving(null);
@@ -185,12 +230,14 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   }
 
   function chooseFile(id: string, path: string, shelved: boolean) {
+    setStack(undefined);
     if (p4.resolveRequest) p4.dismissResolveRequest(p4.resolveRequest.id);
     if (id !== p4.selectedChange) {
       setResolving(null);
     } else if (!shelved) {
       setResolving((current) => (current?.path === path ? current : null));
     }
+    setPreview("diff");
     p4.selectFile(path, shelved, id);
   }
 
@@ -211,11 +258,40 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     return rows;
   }
 
-  const reviewFiles = rowsInOrder().filter(row => row.change === p4.selectedChange);
+  const rows = rowsInOrder();
+  const reviewFiles = rows.filter(row => row.change === p4.selectedChange);
   const reviewIndex = reviewFiles.findIndex(row => row.path === p4.selectedFile && row.shelved === p4.selectedShelved);
-  function reviewFile(row: PendingDragFile | undefined) {
-    return row && reviewIndex >= 0 ? () => chooseFile(row.change, row.path, row.shelved) : undefined;
+  const previous = reviewFiles[reviewIndex - 1];
+  const next = reviewIndex >= 0 ? reviewFiles[reviewIndex + 1] : undefined;
+
+  function openDiff(file: PendingDragFile) {
+    if (didDrag.current) return;
+    const key = rowKey(file);
+    anchor.current = key;
+    setPicked(new Set([key]));
+    setDiffHidden(false);
+    chooseFile(file.change, file.path, file.shelved);
   }
+
+  const diffShortcut = useDiffShortcut(() => {
+    if (!picked.size) {
+      if (reviewIndex >= 0) openDiff(reviewFiles[reviewIndex]);
+      return;
+    }
+    const files = rows.filter(row => picked.has(rowKey(row)));
+    if (!files.length) return;
+    if (files.length === 1) return openDiff(files[0]);
+    setDiffHidden(false);
+    setPreview("diff");
+    setStack({
+      navigation,
+      picked,
+      files: files.map(file => ({
+        source: pendingSource(file),
+        label: file.shelved ? t("p4.pendingDiff.shelf", { path: file.path, change: file.change }) : file.path,
+      })),
+    });
+  });
 
   function pickFile(event: MouseEvent, file: PendingDragFile) {
     if (didDrag.current) return;
@@ -372,7 +448,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
             disabled={p4.busy}
             onClick={() => {
               const ids = existingShelves(p4.pending, targets);
-              if (ids.length) setOverwrite({ ids, connection: p4.connection, run: () => void shelveOpened(targets, ids) });
+              if (ids.length) setOverwrite({ ids, connection: p4.connection, files: targets });
               else void shelveOpened(targets);
             }}
           >
@@ -382,9 +458,8 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     );
   }
 
-  async function shelveOpened(files: { change: string; path: string }[], confirmed: string[] = []) {
-    const shelve: (files: { change: string; path: string }[], ids: string[]) => Promise<boolean> = p4.shelveFiles;
-    const ok = await shelve(files, confirmed);
+  async function shelveOpened(files: { change: string; path: string }[], fingerprints?: ReadonlyMap<string, string>) {
+    const ok = await p4.shelveFiles(files, fingerprints);
     if (!ok) return;
     setShelvedOpen((current) => {
       const next = new Set(current);
@@ -405,12 +480,12 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
 
   return (
     <>
-      <ResizablePanelGroup {...panels} disabled={diffHidden} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+      <ResizablePanelGroup {...panels} {...diffShortcut} disabled={diffHidden} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="265px" maxSize="68%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between border-b px-2 py-1">
               <span className="text-sm font-medium">{t("p4.pending")}</span>
-              <Button size="xs" variant="ghost" disabled={!selected || !p4.connection || p4.busy} onClick={() => selected && setReview({ change: selected, connectionKey })}>{t("p4.review.action")}</Button>
+              <Button size="xs" variant="ghost" disabled={!selected || !p4.connection || p4.busy} onClick={() => selected && openChangeDialog(selected, "edit")}>{t("p4.review.action")}</Button>
               <Button type="button" className="ml-auto" size="icon-xs" variant={showHistory ? "secondary" : "ghost"} aria-pressed={showHistory} title={t("p4.splitHistory")} aria-label={t("p4.splitHistory")} onClick={onToggleHistory}><HistoryIcon /></Button>
               <Button type="button" size="xs" variant={grouped ? "secondary" : "ghost"} aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>{t("p4.groupByCr")}</Button>
               <Button type="button" size="xs" variant="ghost" disabled={p4.busy} onClick={() => setCreating(true)}>
@@ -430,7 +505,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                 <section key={group.key ?? "unlinked"}>
                   {grouped && <h3 className="flex items-center justify-between px-2 pt-3 pb-1 font-mono text-xs font-medium text-muted-foreground">{group.key ?? t("p4.noCr")}<span>{group.changes.length}</span></h3>}
                   {group.changes.map((change) => {
-                    const changeOpened = change.files;
+                    const changeOpened = change.files.filter(file => !file.shelved);
                     const shelf = p4.pendingShelves[change.id];
                     const summary = changeSummary(change.description);
                     const open = openChanges.has(change.id);
@@ -444,7 +519,8 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                             <div
                               className={cn(
                                 "flex items-center rounded-md pr-2 hover:bg-muted/70",
-                                active && !selectedPath && "bg-muted",
+                                active && "p4-selected-row font-medium",
+                                active && selectedPath && "p4-selected-parent",
                                 dropTarget === `open:${change.id}` && "bg-accent ring-1 ring-foreground/25 ring-inset",
                               )}
                               data-drop="open"
@@ -470,6 +546,19 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                               <button
                                 type="button"
                                 className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left"
+                                aria-current={active ? "true" : undefined}
+                                aria-keyshortcuts="F2"
+                                title={t("p4.editChangelist")}
+                                onDoubleClick={() => {
+                                  if (!p4.busy && !didDrag.current) openChangeDialog(change, "edit");
+                                }}
+                                onKeyDown={event => {
+                                  if (event.key === "F2" && !p4.busy && !event.defaultPrevented && !event.repeat &&
+                                      !event.nativeEvent.isComposing && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+                                    event.preventDefault();
+                                    openChangeDialog(change, "edit");
+                                  }
+                                }}
                                 onClick={() => {
                                   if (didDrag.current) return;
                                   focusChange(change.id);
@@ -485,11 +574,11 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                             {change.files.length > 0 && <CopyItem value={[...new Set(change.files.map(file => file.depotPath))].join("\n")} label={t("p4.copyFileList")} />}
                             <ContextMenuItem
                               disabled={p4.busy || changeOpened.length === 0 && !change.stream}
-                              onClick={() => openChangeDialog(change, "submit")}
+                              onSelect={() => openChangeDialog(change, "submit")}
                             >
                               <SendIcon />{t("p4.submitChangelist")}
                             </ContextMenuItem>
-                            <ContextMenuItem disabled={!p4.connection || p4.busy} onSelect={() => setReview({ change, connectionKey })}>
+                            <ContextMenuItem disabled={!p4.connection || p4.busy} onSelect={() => openChangeDialog(change, "edit")}>
                               {t("p4.review.action")}
                             </ContextMenuItem>
                             <ContextMenuSeparator />
@@ -497,16 +586,11 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                               disabled={p4.busy || change.id === "default" || changeOpened.length === 0 && !change.stream}
                               onClick={() => {
                                 p4.selectChange(change.id);
-                                const shelve: (id: string, force: boolean) => Promise<void> = p4.shelveSelected;
-                                if (change.shelved) setOverwrite({ ids: [change.id], connection: p4.connection, run: () => void shelve(change.id, true) });
-                                else void shelve(change.id, false);
+                                setShelving({ change, connection: p4.connection });
                               }}
                             >
                               <ArchiveIcon />{t("p4.shelve")}</ContextMenuItem>
-                            <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => openChangeDialog(change, "submitShelf")}>
-                              <SendIcon />{t("p4.submitShelf")}
-                            </ContextMenuItem>
-                            <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => { p4.selectChange(change.id); setDeletingShelf(true); }}>
+                            <ContextMenuItem disabled={p4.busy || !change.shelved} onSelect={() => { p4.selectChange(change.id); setDeleteTarget({ id: change.id, connection: connectionKey }); }}>
                               <Trash2Icon />{t("p4.deleteShelf")}
                             </ContextMenuItem>
                             <ContextMenuSeparator />
@@ -569,6 +653,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                                 selectedShelved={p4.selectedShelved}
                                 className="pl-7"
                                 onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: false })}
+                                onDiff={openDiff}
                                 onPointerDown={beginPointer}
                                 onContextMenu={selectMenuFile}
                                 menu={openedMenu}
@@ -586,8 +671,9 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                                   id={change.id} exists={change.shelved} shelf={shelf} busy={p4.busy}
                                   open={shelvedOpen.has(change.id)} load={loadPendingShelf}
                                   onToggle={() => { if (!didDrag.current) toggleShelved(change.id); }}
+                                  onSubmit={!changeOpened.length && !change.stream ? () => openChangeDialog(change, "submitShelf") : undefined}
                                   onUnshelve={() => openRestore(change.id)}
-                                  onDelete={() => { p4.selectChange(change.id); setDeletingShelf(true); }}
+                                  onDelete={() => { p4.selectChange(change.id); setDeleteTarget({ id: change.id, connection: connectionKey }); }}
                                   onDeleteStream={shelf?.status === "ready" && shelf.detail.shelvedStream && shelf.detail.shelvedStream.path === p4.connection?.stream
                                     ? () => setRemoveStream(change.id) : undefined}
                                   onStream={path => setStreamDiff({kind: "shelf", path, change: change.id})}
@@ -598,6 +684,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                                     picked={picked} selectedPath={selectedPath} selectedShelved={p4.selectedShelved}
                                     className="pl-12" onPointerDown={beginPointer}
                                     onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: true })}
+                                    onDiff={openDiff}
                                     onContextMenu={selectMenuFile}
                                     menu={(_, file) => <ContextMenuContent><FileItems path={file.path} source={{ kind: "shelf", path: file.path, changeId: file.change }} onHistory={rememberPending} /><ContextMenuItem disabled={p4.busy} onSelect={() => {
                                       const paths = picked.has(rowKey(file)) ? rowsInOrder().filter(row => row.shelved && row.change === change.id && picked.has(rowKey(row))).map(row => row.path) : [file.path];
@@ -620,24 +707,87 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
         </ResizablePanel>
         <ResizableHandle hidden={diffHidden} />
         <ResizablePanel id="p4-diff" hidden={diffHidden} defaultSize="58%" minSize="30%">
-          {needsShelf && selectedShelf?.status === "error" ? (
-            <ShelfReadError message={selectedShelf.message} retry={() => void loadPendingShelf(p4.selectedChange, true)} />
-          ) : (
-            <P4Diff
-              onPrevFile={reviewFile(reviewFiles[reviewIndex - 1])}
-              onNextFile={reviewFile(reviewFiles[reviewIndex + 1])}
-              fileSource={p4.selectedFile ? p4.selectedShelved ? {kind:"shelf",path:p4.selectedFile,changeId:p4.selectedChange} : {kind:"opened",path:p4.selectedFile} : undefined}
-              diff={p4.diff}
-              loading={p4.diffLoading || Boolean(needsShelf && selectedShelf?.status !== "ready")}
-              empty={p4.selectedFile ? t("p4.noDifferencesInThisFile") : t("p4.selectAFileToSeeItsDiff")}
-            />
-          )}
+          <div className="absolute inset-0 flex min-w-0 flex-col">
+            {editing && <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-b px-2 py-1.5">
+              <SegmentedControl label={t("p4.pending")} value={preview} onChange={setPreview} options={[
+                { value: "diff", label: t("p4.diff") },
+                { value: "edit", label: t("p4.editChangelist") + " " + (editing.request.id === "default" ? t("p4.defaultChange") : "#" + editing.request.id) },
+              ]} />
+              <Button className="ml-auto" size="icon-xs" variant="ghost" disabled={p4.busy}
+                title={t("p4.changeDialog.expand")} aria-label={t("p4.changeDialog.expand")}
+                onClick={() => setExpandedDraft(editing.request)}><ExpandIcon /></Button>
+            </div>}
+            {editing && <div hidden={preview !== "edit"} className="min-h-0 flex-1">
+              <P4ChangeDialog
+                request={editing.request}
+                change={editChange ?? undefined}
+                shelf={editChange ? p4.pendingShelves[editChange.id] : undefined}
+                loadShelf={loadPendingShelf}
+                key={editing.request.id}
+                expanded={expandedDraft === editing.request}
+                onCollapse={() => setExpandedDraft(undefined)}
+                draft={editing}
+                onSubmitFiles={(description, jobs, selection) => p4.submitChange(editing.request.id, description, jobs, selection)}
+                onManageShelf={() => {
+                  setExpandedDraft(undefined);
+                  p4.selectChange(editing.request.id);
+                  setDeleteTarget({ id: editing.request.id, connection: connectionKey });
+                }}
+                onDraft={setEditor}
+                openedCount={editChange?.files.filter(file => !file.shelved).length ?? 0}
+                openedStream={Boolean(editChange?.stream)}
+                shelved={Boolean(editChange?.shelved)}
+                conflict={editChange?.files.some(file => file.status === "conflict")}
+                available={!!editChange}
+                busy={p4.busy}
+                onConfirm={(description, jobs) => p4.saveChange(editing.request.id, description, jobs)}
+                onClose={() => setEditor(undefined)}
+              />
+            </div>}
+            <div hidden={Boolean(editing && preview === "edit")} className="relative min-h-0 flex-1">
+              {stack ? (
+                <P4DiffStack files={stack.files} onClose={() => setStack(undefined)} />
+              ) : needsShelf && selectedShelf?.status === "error" ? (
+                <ShelfReadError message={selectedShelf.message} retry={() => void loadPendingShelf(p4.selectedChange, true)} />
+              ) : (
+                <P4Diff
+                  changeId={p4.selectedChange}
+                  onPrevFile={previous ? () => openDiff(previous) : undefined}
+                  onNextFile={next ? () => openDiff(next) : undefined}
+                  fileSource={p4.selectedFile ? pendingSource({ change: p4.selectedChange, path: p4.selectedFile, shelved: p4.selectedShelved }) : undefined}
+                  diff={p4.diff}
+                  loading={p4.diffLoading || Boolean(needsShelf && selectedShelf?.status !== "ready")}
+                  empty={p4.selectedFile ? t("p4.noDifferencesInThisFile") : t("p4.selectAFileToSeeItsDiff")}
+                />
+              )}
+            </div>
+          </div>
         </ResizablePanel>
       </ResizablePanelGroup>
       {restoring && <PendingRestoreShelfDialog key={restoring.id} id={restoring.id} cached={restoring.detail}
         initialTarget="default" initialFiles={restoring.files} onClose={() => setRestore(null)} />}
       {resolvingPath ? <P4Resolve key={resolvingPath} path={resolvingPath} onClose={closeResolution} /> : null}
       {removeStream && <P4StreamWorkDialog removeShelf={removeStream} onClose={() => setRemoveStream(null)} />}
+      {shelfTarget && <Dialog open onOpenChange={open => !open && setShelving(null)}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t("p4.shelve")} #{shelfTarget.id}</DialogTitle>
+            <DialogDescription className="line-clamp-2">{changeSummary(shelfTarget.description) || t("p4.noDescription")}</DialogDescription>
+          </DialogHeader>
+          <ChangeContents mode="shelve" change={shelfTarget} shelf={p4.pendingShelves[shelfTarget.id]} loadShelf={loadPendingShelf} />
+          {replacing.failed && <p role="alert">{t("p4.shelfReview.changed")}</p>}
+          {shelfTarget.shelved && <p className="text-sm text-destructive">{t("p4.overwriteShelfWarning", { ids: shelfTarget.id })}</p>}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShelving(null)}>{t("common.cancel")}</Button>
+            <Button variant={shelfTarget.shelved ? "destructive" : "default"}
+              disabled={p4.busy || (!shelfTarget.files.length && !shelfTarget.stream) || !replacing.ready}
+              onClick={() => {
+                setShelving(null);
+                void p4.shelveSelected({ ...shelfTarget, shelfFingerprint: replacing.fingerprints.get(shelfTarget.id) });
+              }}>{t("p4.shelve")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
       {overwrite && overwrite.connection === p4.connection && <Dialog open onOpenChange={open => !open && setOverwrite(null)}>
         <DialogContent>
           <DialogHeader>
@@ -646,33 +796,39 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
           </DialogHeader>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setOverwrite(null)}>{t("common.cancel")}</Button>
-            <Button variant="destructive" disabled={p4.busy} onClick={() => {
+            {batch.failed && <p role="alert">{t("p4.shelfReview.changed")}</p>}
+            <Button variant="destructive" disabled={p4.busy || !batch.ready} onClick={() => {
               setOverwrite(null);
-              overwrite.run();
+              void shelveOpened(overwrite.files, batch.fingerprints);
             }}>{t("p4.shelve")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>}
       {streamWorkOpen ? <P4StreamWorkDialog onClose={() => setStreamWorkOpen(false)} /> : null}
-      {review?.connectionKey === connectionKey && p4.connection && (
-        <PresubmitReviewDialog connection={p4.connection} change={review.change} onClose={() => setReview(null)} />
-      )}
       {streamDiff ? <P4StreamDiffDialog target={streamDiff} onClose={() => setStreamDiff(null)} /> : null}
 
       {changeDialog && changeDialog.connection && JSON.stringify(changeDialog.connection) === connectionKey ? (
         <P4ChangeDialog
           key={`${changeDialog.mode}:${changeDialog.id}`}
           request={changeDialog}
+          change={dialogChange ?? undefined}
+          shelf={submitReview.failed ? { status: "error", message: t("p4.shelfReview.changed") } : dialogShelf}
+          loadShelf={loadPendingShelf}
           openedCount={dialogChange?.files.filter((file) => !file.shelved).length ?? 0}
           openedStream={Boolean(dialogChange?.stream)}
           shelved={Boolean(dialogChange?.shelved)}
           conflict={dialogChange?.files.some(file => file.status === "conflict")}
-          onManageShelf={() => {p4.selectChange(changeDialog.id); setChangeDialog(null); setDeletingShelf(true);}}
-          available={!!dialogChange}
+          onManageShelf={() => {
+            p4.selectChange(changeDialog.id);
+            setDeleteTarget({ id: changeDialog.id, connection: connectionKey });
+          }}
+          available={!!dialogChange && !submitReview.failed}
           busy={p4.busy}
-          onConfirm={(description, jobs) => changeDialog.mode === "submit"
-            ? p4.submitChange(changeDialog.id, description, jobs)
-            : changeDialog.mode === "submitShelf" ? p4.submitShelf(changeDialog.id, description, jobs)
+          onSubmitFiles={changeDialog.mode === "submit"
+            ? (description, jobs, selection) => p4.submitChange(changeDialog.id, description, jobs, selection)
+            : undefined}
+          onConfirm={(description, jobs) => changeDialog.mode === "submitShelf"
+            ? shelfFingerprint ? p4.submitShelf(changeDialog.id, description, shelfFingerprint, jobs) : Promise.resolve(false)
             : p4.saveChange(changeDialog.id, description, jobs)}
           onClose={() => setChangeDialog(null)}
         />
@@ -718,12 +874,14 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
         }}
       />
       <DeleteShelfDialog
-        open={deletingShelf}
-        changeId={p4.selectedChange}
-        onOpenChange={setDeletingShelf}
+        open={deleteTarget?.connection === connectionKey && deleteTarget.id === p4.selectedChange}
+        changeId={deleteTarget?.id ?? ""}
+        disabled={p4.busy || !deleteFingerprint}
+        failed={deleting.failed}
+        onOpenChange={open => { if (!open) setDeleteTarget(undefined); }}
         onConfirm={() => {
-          setDeletingShelf(false);
-          void p4.deleteSelectedShelf();
+          setDeleteTarget(undefined);
+          if (deleteTarget?.connection === connectionKey && deleteFingerprint) void p4.deleteSelectedShelf(deleteTarget.id, deleteFingerprint);
         }}
       />
     </>
@@ -827,11 +985,15 @@ function NewChangeDialog({
 
 function DeleteShelfDialog({
   open,
+  disabled,
+  failed,
   changeId,
   onOpenChange,
   onConfirm,
 }: {
   open: boolean;
+  disabled: boolean;
+  failed: boolean;
   changeId: string;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
@@ -844,9 +1006,10 @@ function DeleteShelfDialog({
           <DialogTitle>{t("p4.deleteShelfTitle", { id: changeId })}</DialogTitle>
           <DialogDescription>{t("p4.thisRemovesTheShelvedFilesForThisChangelistFromTheServerOpenedFilesStayInTheWorkspace")}</DialogDescription>
         </DialogHeader>
+        {failed && <p role="alert">{t("p4.shelfReview.changed")}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t("p4.cancel")}</Button>
-          <Button type="button" variant="destructive" onClick={onConfirm}>{t("p4.delete")}</Button>
+          <Button type="button" variant="destructive" disabled={disabled} onClick={onConfirm}>{t("p4.delete")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

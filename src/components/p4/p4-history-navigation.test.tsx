@@ -21,8 +21,9 @@ const page = (path: string) => ({
 });
 const entry = (path: string, dir = false) => ({ path, name: path.split("/").at(-1), dir, ignored: false, status: "", detail: "" });
 const state = {
+  description: change.description, shelveSelected: vi.fn(), saveChange: vi.fn(), selectChange: vi.fn(),
   connection, filesEpoch: 0, busy: false, pending: [change], selectedChange: change.id, selectedFile: a, selectedShelved: false,
-  pendingShelves: { "52": { status: "ready", detail: { ...change, files: [file(b, true)] } } },
+  pendingShelves: { "52": { status: "ready", detail: { ...change, shelfFingerprint: "original", files: [file(b, true)] } } },
   listDir: vi.fn(), listDepot: vi.fn(), filelog: vi.fn(), revisionDiff: vi.fn(), describeSubmitted: vi.fn(),
   setView: show, selectFile(path: string, shelved: boolean) {
     state.selectedFile = path;
@@ -31,7 +32,7 @@ const state = {
   },
 };
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => state }));
-vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => ({}), useWorkspacePick: () => ({ p4PendingExpanded: { "/work": ["change:52", "shelf:52"] } }) }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => ({}), useWorkspacePick: () => ({ setP4PendingExpanded: vi.fn(), p4PendingExpanded: { "/work": ["change:52", "shelf:52"] } }) }));
 vi.mock("@/state/use-panel-group-layout", () => ({ usePanelGroupLayout: () => ({}) }));
 vi.mock("./p4-diff", () => ({ P4Diff: () => null }));
 vi.mock("./p4-file-view", () => ({ P4FileView: () => null }));
@@ -48,7 +49,7 @@ function show(view: string) {
 }
 function row(name: string, shelf = false) {
   return [...host.querySelectorAll<HTMLButtonElement>(`[data-drop="${shelf ? "shelf" : "open"}"] button`)]
-    .find(node => node.textContent === name)!;
+    .find(node => node.querySelector(".truncate")?.textContent === name)!;
 }
 async function history(node: HTMLElement) {
   await act(async () => { node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2, cancelable: true })); });
@@ -83,6 +84,64 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it("reviews opened and existing shelf files before overwriting the displayed changelist", async () => {
+  const header = host.querySelector('[data-change="52"] [aria-current="true"]')!;
+  await act(async () => { header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })); });
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Shelve")!.click());
+  const review = document.querySelector('[role="dialog"]')!;
+  expect(review.querySelector('[aria-label="Files to shelve"]')?.textContent).toContain("a.txt");
+  expect(review.querySelector('[aria-label="Shelved files"]')?.textContent).toContain("b.txt");
+  expect(state.shelveSelected).not.toHaveBeenCalled();
+  await act(async () => [...review.querySelectorAll("button")].find(button => button.textContent === "Shelve")!.click());
+  expect(state.shelveSelected).toHaveBeenCalledExactlyOnceWith({ ...change, shelfFingerprint: "original" });
+});
+
+it("requires a fresh confirmation if the shelf is replaced while the dialog is open", async () => {
+  const header = host.querySelector('[data-change="52"] [aria-current="true"]')!;
+  await act(async () => { header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })); });
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Shelve")!.click());
+  const original = state.pendingShelves;
+  try {
+    state.pendingShelves = { "52": { status: "ready", detail: { ...original["52"].detail, shelfFingerprint: "replacement" } } };
+    await act(async () => show("pending"));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Shelf changed");
+    expect([...dialog.querySelectorAll("button")].find(button => button.textContent === "Shelve")!.disabled).toBe(true);
+    expect(state.shelveSelected).not.toHaveBeenCalled();
+  } finally {
+    state.pendingShelves = original;
+  }
+});
+
+it("keeps the inline draft through Diff and File history and saves to the original change", async () => {
+  vi.spyOn(p4Api, "changeJobs").mockResolvedValue({
+    description: change.description, fingerprint: "snapshot", links: [{ id: "issue-11", status: "same" }], statuses: ["same"], defaultStatus: "same",
+  });
+  state.saveChange.mockResolvedValue(true);
+  const click = (label: string) => act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+  const header = host.querySelector<HTMLButtonElement>('[data-change="52"] [aria-current="true"]')!;
+  await act(async () => header.click());
+  expect(host.querySelector("textarea")).toBeNull();
+  await act(async () => { header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(document.activeElement).toBe(host.querySelector("textarea"));
+  expect(host.querySelector('[aria-label="Files to submit"]')?.textContent).toContain("a.txt");
+  expect(host.querySelector('[aria-label="Shelved files"]')?.textContent).toContain("b.txt");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const field = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "draft");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Unlink");
+  await click("Diff");
+  await history(row("b.txt"));
+  await act(async () => show("pending"));
+  expect(host.querySelector("textarea")?.value).toBe("draft");
+  await click("Save");
+  expect(state.saveChange).toHaveBeenCalledExactlyOnceWith("52", "draft", { fingerprint: "snapshot", links: [] });
+  expect(host.querySelector("textarea")).toBeNull();
+});
+
 it("keeps File history on a busy multi-selection and targets only the clicked row", async () => {
   await act(async () => row("b.txt").click());
   state.busy = true;
@@ -90,7 +149,7 @@ it("keeps File history on a busy multi-selection and targets only the clicked ro
   await history(row("b.txt"));
   expect(state.filelog).toHaveBeenCalledExactlyOnceWith(b, null);
   await act(async () => show("pending"));
-  expect(row("b.txt").classList.contains("bg-muted")).toBe(true);
+  expect(row("b.txt").getAttribute("aria-pressed") === "true").toBe(true);
 });
 
 it("does not let a delayed depot expansion replace a workspace file chosen afterwards", async () => {
@@ -123,9 +182,9 @@ it.each([false, true])("opens B from Pending (shelved: %s) after A and returns t
   expect(state.filelog).toHaveBeenLastCalledWith(b, null);
   expect(state.revisionDiff).toHaveBeenCalledExactlyOnceWith(b, "2");
   expect(host.textContent).toContain("Edited " + b);
-  const selected = [...host.querySelectorAll<HTMLElement>("[data-tree-path]")].filter(node => node.classList.contains("bg-muted"));
+  const selected = [...host.querySelectorAll<HTMLElement>("[data-tree-path]")].filter(node => node.getAttribute("aria-current") === "true");
   expect(selected.map(node => node.dataset.treePath)).toEqual([b]);
   await act(async () => show("pending"));
   expect(filter().value).toBe("b.txt");
-  expect(row("b.txt", shelved).classList.contains("bg-muted")).toBe(true);
+  expect(row("b.txt", shelved).getAttribute("aria-pressed") === "true").toBe(true);
 });
