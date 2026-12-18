@@ -1,7 +1,8 @@
-import type { P4Changelist } from "@/types/p4";
+import type { P4Changelist, P4File } from "@/types/p4";
 import { normalizeRepoPath } from "./format";
 
-type ChangeSummary = Pick<P4Changelist, "id" | "description"> & { files: { depotPath: string }[] };
+type FileSummary = Pick<P4File, "depotPath"> & Partial<Pick<P4File, "haveRev" | "headRev" | "action" | "rev">>;
+type ChangeSummary = Pick<P4Changelist, "id" | "description"> & { files: FileSummary[] };
 export type OfflineChanges = { pending: ChangeSummary[]; submitted: ChangeSummary[] };
 const maxChanges = 100;
 const maxPaths = 200;
@@ -14,7 +15,20 @@ export function rootKeys(namespace: string, root: string) {
     candidate !== key && candidate.startsWith(namespace) && normalizeRepoPath(candidate.slice(namespace.length)) === normalized)];
 }
 
-function summarize(changes: ChangeSummary[]) {
+const actions = new Set(["add", "edit", "delete", "branch", "integrate", "move/add", "move/delete", "import", "purge", "archive"]);
+
+function pendingFile(file: FileSummary) {
+  const summary: FileSummary = { depotPath: file.depotPath };
+  for (const key of ["haveRev", "headRev"] as const) {
+    const value = file[key];
+    if (value !== undefined && Number.isSafeInteger(value) && value >= 0) summary[key] = value;
+  }
+  if (file.action && actions.has(file.action)) summary.action = file.action;
+  if (typeof file.rev === "string" && /^[1-9]\d{0,9}$/.test(file.rev)) summary.rev = file.rev;
+  return summary;
+}
+
+function summarize(changes: ChangeSummary[], pending = false) {
   let remaining = maxPaths;
   return changes.slice(0, maxChanges).map(({ id, description, files }) => {
     const paths = files.slice(0, remaining).filter(file => file.depotPath.length <= 512);
@@ -22,7 +36,7 @@ function summarize(changes: ChangeSummary[]) {
     return {
       id,
       description: description.length > 1000 ? description.slice(0, 999) + "…" : description,
-      files: paths.map(({ depotPath }) => ({ depotPath })),
+      files: pending ? paths.map(pendingFile) : paths.map(({ depotPath }) => ({ depotPath })),
     };
   });
 }
@@ -37,7 +51,7 @@ export function offlineSnapshot(changes: OfflineChanges, viewed: ChangeSummary[]
     const detail = details.get(row.id);
     return detail?.files.length ? { ...row, files: detail.files } : row;
   });
-  return { pending: summarize(changes.pending), submitted: summarize(submitted) };
+  return { pending: summarize(changes.pending, true), submitted: summarize(submitted) };
 }
 
 function historyOwner(root: string) {

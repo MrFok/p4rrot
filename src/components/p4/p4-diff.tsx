@@ -33,6 +33,7 @@ export function P4Diff({
   onNextFile,
   onPrevFile,
   chrome = true,
+  cached = false,
   fileSource,
   textSource,
 }: {
@@ -47,6 +48,7 @@ export function P4Diff({
   changeId?: string;
   revisionAction?: string;
   chrome?: boolean;
+  cached?: boolean;
   fileSource?: P4FileSource;
   textSource?: TextPair;
 }) {
@@ -106,6 +108,7 @@ export function P4Diff({
       <div className={cn("flex shrink-0 items-center border-b", chrome ? "h-10 justify-between gap-3 px-3" : "h-8 justify-end px-2")}>
         {chrome && (previewPath ? <PreviewPath path={previewPath} /> : <span className="text-sm">{t("p4.diff")}</span>)}
         <DiffToolbar
+          cached={cached}
           expand={!image && !diff.binary && !error ? () => {
             void openPinnedDiffWindow({ connection, diff, captions, prefs }).catch(() => toast.error(t("p4.viewFailed")));
           } : undefined}

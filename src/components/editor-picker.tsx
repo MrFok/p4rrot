@@ -38,7 +38,7 @@ const editorNames = new Map([
 ]);
 
 export function EditorPicker({ open, reveal, compact = false }: {
-  open: (editorId: string) => void;
+  open?: (editorId: string) => void;
   reveal?: () => void;
   compact?: boolean;
 }) {
@@ -52,6 +52,7 @@ export function EditorPicker({ open, reveal, compact = false }: {
   const platform = desktopPlatform();
 
   async function choose(editorId: string) {
+    if (!open) return;
     if (current === editorId) return open(editorId);
     setSaving(true);
     try {
@@ -64,14 +65,14 @@ export function EditorPicker({ open, reveal, compact = false }: {
     }
   }
 
-  const disabled = !prefsReady || saving;
+  const disabled = !open || !prefsReady || saving;
   const size = compact ? "icon-xs" : "icon-sm";
   const chooseLabel = t("desktop.editorPicker.choose");
   return (
     <div className={cn("flex shrink-0 items-center border", compact ? "rounded-md" : "h-7 rounded-lg bg-background")}>
       <HoverTip label={t("desktop.editorPicker.openWith", { editor })}>
         <Button variant="ghost" size={size} className={cn("rounded-r-none", !compact && "h-full w-8")}
-          aria-label={t("git-files.openEditor")} disabled={disabled} onClick={() => open(current)}>
+          aria-label={t("git-files.openEditor")} disabled={disabled} onClick={() => open?.(current)}>
           <EditorIcon id={current} />
         </Button>
       </HoverTip>

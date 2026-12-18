@@ -19,14 +19,16 @@ it("loads old Windows casing, replaces stale aliases and clears history from any
   expect(loadOfflineHistory("C:\\Sample")).toBeNull();
 });
 
-it("saves only bounded summaries and depot paths for the selected workspace", () => {
+it("saves bounded summaries with known revisions and actions but no local paths or identities", () => {
   const row = {
     id: "22", description: "a".repeat(1040), client: "private-client", user: "private-user",
-    files: Array.from({ length: 300 }, (_, index) => ({ depotPath: "//depot/" + index, localPath: "private-path" })),
+    files: Array.from({ length: 300 }, (_, index) => ({ depotPath: "//depot/" + index, localPath: "private-path",
+      action: index ? "private-text" : "edit", rev: "2", haveRev: 2, headRev: 3, detail: "private-status" })),
   };
   saveOfflineHistory("/work", { pending: [row], submitted: Array(120).fill(row) });
   expect(loadOfflineHistory("/other")).toBeNull();
   const snapshot = loadOfflineHistory("/work")!;
+  expect(snapshot.pending[0].files[0]).toEqual({ depotPath: "//depot/0", action: "edit", rev: "2", haveRev: 2, headRev: 3 });
   expect(snapshot.pending[0].description).toHaveLength(1000);
   expect(snapshot.submitted).toHaveLength(100);
   expect(snapshot.submitted.flatMap(change => change.files)).toHaveLength(200);
