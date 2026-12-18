@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "zoom",
+  "description": "Scale workspace and detached file views",
+  "windows": ["main", "file-view-*"],
+  "permissions": ["core:webview:allow-set-webview-zoom"]
+}

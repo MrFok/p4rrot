@@ -1,6 +1,8 @@
 import { WorkspaceProvider } from "@/state/workspace-context";
 import React from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { installAppZoom } from "@/lib/app-zoom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { P4TreeCacheProvider } from "@/components/p4/p4-tree-cache";
 import ReactDOM from "react-dom/client";
@@ -14,6 +16,12 @@ import { isPlatformModifier } from "@/lib/shortcuts";
 import "@fontsource-variable/inter";
 import "./index.css";
 import "@/i18n";
+
+if (isTauri()) {
+  const webview = getCurrentWebview();
+  const dispose = installAppZoom(factor => webview.setZoom(factor));
+  import.meta.hot?.dispose(dispose);
+}
 
 document.addEventListener(
   "keydown",
@@ -40,10 +48,6 @@ function isWebViewShortcut(event: KeyboardEvent) {
     case "j":
     case "d":
     case "l":
-    case "+":
-    case "-":
-    case "=":
-    case "_":
       return true;
     default:
       return false;
