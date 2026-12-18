@@ -22,6 +22,7 @@ pub struct P4ResolveView {
     /// False when the two sides could not be diffed. The choices still work.
     pub comparable: bool,
     pub working_copy: bool,
+    pub incoming_spec: String,
     pub pending_resolves: usize,
     pub diff: FileDiff,
 }
@@ -51,6 +52,7 @@ pub fn resolve_view(
         auto_mergeable: pending_resolves == 1 && content && auto_merge_available(&env, &spec),
         comparable,
         working_copy,
+        incoming_spec: incoming_resolve_spec(&facts),
         pending_resolves,
         diff,
     })

@@ -94,6 +94,11 @@ fn historical_creation_is_recognized_without_hiding_other_native_errors() {
 #[test]
 fn historical_creation_and_deletion_show_definition_fields_with_the_correct_direction() {
     let text = "# Help header\nStream: //project/dev\nAccess: yesterday\nUpdate: today\nName: Development\n";
+    assert_eq!(definition_text(""), "");
+    assert_eq!(
+        definition_text(text),
+        "Stream: //project/dev\nName: Development\n"
+    );
     for deleted in [false, true] {
         let diff = definition_diff("//project/dev", text, deleted);
         assert_eq!(diff.lines.len(), 3);

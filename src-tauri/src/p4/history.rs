@@ -322,34 +322,38 @@ pub fn compare_files(
             diff: empty_diff(path, true),
         });
     }
+    if base.local.is_some() || head.local.is_some() {
+        return compare_workspace(connection, path, &base, &head);
+    }
     if base.absent || head.absent {
-        let workspace = base.local.is_some() || head.local.is_some();
-        if base.absent && head.absent && !workspace {
+        if base.absent && head.absent {
             return Ok(P4Comparison::Diff {
                 diff: empty_diff(path, false),
             });
         }
         let side = if base.absent { &head } else { &base };
         let (bytes, truncated) = read_version(connection, side, TEXT_LIMIT)?;
-        if workspace && !truncated {
-            return Ok(if head.absent {
-                workspace_comparison(path, bytes, Vec::new())
-            } else {
-                workspace_comparison(path, Vec::new(), bytes)
-            });
-        }
         return Ok(P4Comparison::Diff {
             diff: content_file_diff(path, &bytes, truncated, false, head.absent),
         });
     }
-    if let (Some(before), Some(after)) = (&base.spec, &head.spec) {
-        let diff = cli::preview_diff(
-            &env_for(connection),
-            &["diff2", cli::unified_diff(ignore_whitespace), before, after],
-            path,
-        )?;
-        return Ok(P4Comparison::Diff { diff });
-    }
+    let (Some(before), Some(after)) = (&base.spec, &head.spec) else {
+        return Err(AppError::msg("The selected file revision is unavailable."));
+    };
+    let diff = cli::preview_diff(
+        &env_for(connection),
+        &["diff2", cli::unified_diff(ignore_whitespace), before, after],
+        path,
+    )?;
+    Ok(P4Comparison::Diff { diff })
+}
+
+fn compare_workspace(
+    connection: &P4Connection,
+    path: &str,
+    base: &Version,
+    head: &Version,
+) -> AppResult<P4Comparison> {
     if base.size.is_some_and(|size| size > TEXT_LIMIT as u64)
         || head.size.is_some_and(|size| size > TEXT_LIMIT as u64)
     {
@@ -357,8 +361,8 @@ pub fn compare_files(
             "Workspace text comparison is limited to 2 MiB per file.",
         ));
     }
-    let (before, before_truncated) = read_version(connection, &base, TEXT_LIMIT)?;
-    let (after, after_truncated) = read_version(connection, &head, TEXT_LIMIT)?;
+    let (before, before_truncated) = read_version(connection, base, TEXT_LIMIT)?;
+    let (after, after_truncated) = read_version(connection, head, TEXT_LIMIT)?;
     if before_truncated || after_truncated {
         return Err(AppError::msg(
             "Workspace text comparison is limited to 2 MiB per file.",

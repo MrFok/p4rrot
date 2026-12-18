@@ -467,14 +467,14 @@ pub(super) fn stream_change_text(
 ) -> AppResult<(String, String)> {
     let (before, after, deleted) = stream_change_range(connection, request)?;
     let before = match run(connection, &["stream", "-o", &before]) {
-        Ok(text) => review_text(&text),
+        Ok(text) => definition_text(&text),
         Err(error) if missing_revision(&error.to_string()) => String::new(),
         Err(error) => return Err(error),
     };
     let after = if deleted {
         String::new()
     } else {
-        review_text(&run(connection, &["stream", "-o", &after])?)
+        definition_text(&run(connection, &["stream", "-o", &after])?)
     };
     Ok((before, after))
 }
@@ -512,11 +512,16 @@ pub fn stream_change_diff(
     Ok(diff)
 }
 
-fn definition_diff(path: &str, text: &str, deleted: bool) -> FileDiff {
+fn definition_text(text: &str) -> String {
     let mut normalized = review_text(text);
     if !normalized.is_empty() {
         normalized.push('\n');
     }
+    normalized
+}
+
+fn definition_diff(path: &str, text: &str, deleted: bool) -> FileDiff {
+    let normalized = definition_text(text);
     super::workspace::content_file_diff(path, normalized.as_bytes(), false, false, deleted)
 }
 

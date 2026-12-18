@@ -5,7 +5,16 @@ use std::io::Read;
 #[serde(untagged)]
 pub enum P4OpenedDiff {
     File(FileDiff),
-    Unavailable { unavailable: ReadIssue },
+    Compared {
+        #[serde(flatten)]
+        diff: FileDiff,
+        #[serde(rename = "baseRevision")]
+        base_revision: Option<u32>,
+        action: String,
+    },
+    Unavailable {
+        unavailable: ReadIssue,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -30,7 +39,7 @@ pub fn opened_diff(
             "fstat",
             "-Op",
             "-T",
-            "action,path,depotFile,type",
+            "action,path,depotFile,type,haveRev",
             &spec,
         ],
         None,
@@ -38,8 +47,18 @@ pub fn opened_diff(
     let record = parse_ztag(&meta).into_iter().next().unwrap_or_default();
     let action = field(&record, "action");
     if action == "add" || action == "move/add" {
-        return added_file_preview(Path::new(&connection.root), path, &record);
+        return added_file_preview(Path::new(&connection.root), path, &record).map(|preview| {
+            match preview {
+                P4OpenedDiff::File(diff) => P4OpenedDiff::Compared {
+                    diff,
+                    base_revision: None,
+                    action,
+                },
+                other => other,
+            }
+        });
     }
+    let base_revision = field(&record, "haveRev").parse().ok();
     if action == "delete" || action == "move/delete" {
         let have = format!("{}#have", field(&record, "depotFile"));
         return printed_file_diff(
@@ -49,15 +68,24 @@ pub fn opened_diff(
             file_type_is_binary(&field(&record, "type")),
             true,
         )
-        .map(P4OpenedDiff::File);
+        .map(|diff| P4OpenedDiff::Compared {
+            diff,
+            base_revision,
+            action,
+        });
     }
-    let mut diff = cli::preview_diff(
-        &env,
-        &["diff", cli::unified_diff(ignore_whitespace), &spec],
-        path,
-    )?;
+    let mut args = vec!["diff", cli::unified_diff(ignore_whitespace)];
+    if action.is_empty() && base_revision.is_some_and(|rev| rev > 0) {
+        args.push("-f");
+    }
+    args.push(&spec);
+    let mut diff = cli::preview_diff(&env, &args, path)?;
     diff.binary |= file_type_is_binary(&field(&record, "type"));
-    Ok(P4OpenedDiff::File(diff))
+    Ok(P4OpenedDiff::Compared {
+        diff,
+        base_revision,
+        action,
+    })
 }
 
 fn added_file_preview(root: &Path, path: &str, record: &ZtagRecord) -> AppResult<P4OpenedDiff> {

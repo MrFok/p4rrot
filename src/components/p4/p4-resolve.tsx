@@ -63,6 +63,7 @@ export function P4Resolve({ path, onClose }: { path: string; onClose: () => void
 
   if (manual) return <P4ManualResolve external={external} path={path} onClose={onClose} onBack={() => { setExternal(false); setManual(false); setView(null); setError(null); setMode(null); setAttempt((value) => value + 1); }} />;
 
+  const incoming = view?.incomingSpec ? t("p4.incomingRevision") + " · " + view.incomingSpec : t("p4.incomingRevision");
   return (
     <Dialog open onOpenChange={(open) => !open && !running.current && onClose()}>
       <DialogContent className="flex h-[min(52rem,92dvh)] w-[96vw] flex-col sm:max-w-[min(88rem,96vw)]" showCloseButton={!busy}>
@@ -84,8 +85,8 @@ export function P4Resolve({ path, onClose }: { path: string; onClose: () => void
               loading={loading}
               empty={view?.comparable ? t("p4.noTextDifferences") : t("p4.theTwoSidesCantBeComparedHere")}
               captions={view?.workingCopy
-                ? [t("p4.incomingRevision"), t("p4.workspaceFile")]
-                : [t("p4.syncedRevision"), t("p4.incomingRevision")]}
+                ? [incoming, t("p4.workspaceFile")]
+                : [t("p4.syncedRevision"), incoming]}
               chrome={false}
             />
           )}
