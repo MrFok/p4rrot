@@ -7,9 +7,11 @@ import { setLanguagePreference } from "@/i18n";
 import { p4Api } from "@/lib/p4";
 import { P4Files } from "./p4-files";
 import { P4Pending } from "./p4-pending";
+import { P4Offline } from "./p4-offline";
+import { enterOffline } from "@/lib/p4-workspace-scan";
 import { P4TreeCacheProvider } from "./p4-tree-cache";
 
-const connection = { root: "/work", client: "main" };
+const connection = { root: "/work", client: "main", port: "example", user: "sam", stream: "//streams/main" };
 const a = "//depot/a.txt", b = "//depot/src/b.txt";
 const file = (depotPath: string, shelved = false) => ({
   depotPath, localPath: "", rev: "2", action: "edit", binary: false, status: "", detail: "", shelved,
@@ -32,7 +34,9 @@ const state = {
   },
 };
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => state }));
-vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => ({}), useWorkspacePick: () => ({ setP4PendingExpanded: vi.fn(), p4PendingExpanded: { "/work": ["change:52", "shelf:52"] } }) }));
+vi.mock("@/state/workspace-context", () => ({ useWorkspaceSelect: () => ({}), useWorkspacePick: () => ({
+  activeTab: { kind: "repo", path: "/work" }, p4PendingExpanded: { "/work": ["change:52", "shelf:52"] },
+}) }));
 vi.mock("@/state/use-panel-group-layout", () => ({ usePanelGroupLayout: () => ({}) }));
 vi.mock("./p4-diff", () => ({ P4Diff: () => null }));
 vi.mock("./p4-file-view", () => ({ P4FileView: () => null }));
@@ -80,8 +84,53 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("shares workspace and Pending expansion across offline changes, a cold restart and reconnect", async () => {
+  const toggle = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+  const folder = '[aria-label="Expand src"]';
+  const changeToggle = '[role="listitem"] button[aria-expanded]';
+  const shelfToggle = '[role="listitem"] button.pl-7[aria-expanded]';
+  const offline = () => act(async () => root.render(<TooltipProvider><P4Offline /></TooltipProvider>));
+  const unmount = () => act(async () => root.render(null));
+  const listing = vi.spyOn(p4Api, "offlineList").mockImplementation(async (_, dir) =>
+    dir ? [{ ...entry("src/b.txt"), name: "b.txt" }] : [{ ...entry("src", true), name: "src" }]);
+  state.listDir.mockImplementation(async path => path ? [entry("/work/src/b.txt")] : [entry("/work/src", true)]);
+  state.filesEpoch++;
+  await act(async () => show("pending"));
+  await toggle(folder);
+  await toggle(changeToggle);
+  await unmount();
+  enterOffline(connection.root, connection);
+  Object.assign(state, { view: "pending", offlineContext: {
+    treeKey: connection, selectedChange: change.id, users: new Map(), shelves: state.pendingShelves,
+    pending: new Map([[change.id, change]]),
+  } });
+  try {
+    await offline();
+    expect(listing).toHaveBeenCalledWith("/work", "src");
+    expect(host.querySelector(changeToggle)?.getAttribute("aria-expanded")).toBe("false");
+    await toggle(changeToggle);
+    expect(host.querySelector(shelfToggle)?.getAttribute("aria-expanded")).toBe("true");
+    await toggle(shelfToggle);
+    await unmount();
+    Object.assign(state, { offlineContext: null, cachedChanges: { pending: [change], submitted: [] } });
+    await offline();
+    expect(host.querySelector('[data-tree-path="src/b.txt"]')).not.toBeNull();
+    await toggle('[data-tree-path="src"]');
+    await toggle(changeToggle);
+    await unmount();
+    await act(async () => show("pending"));
+    expect(host.querySelector(folder)).not.toBeNull();
+    expect(host.querySelector(changeToggle)?.getAttribute("aria-expanded")).toBe("false");
+    await toggle(changeToggle);
+    expect(host.querySelector(shelfToggle)?.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    Object.assign(state, { view: undefined, cachedChanges: undefined, offlineContext: undefined });
+  }
 });
 
 it("reviews opened and existing shelf files before overwriting the displayed changelist", async () => {

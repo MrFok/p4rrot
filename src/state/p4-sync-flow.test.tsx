@@ -3,6 +3,7 @@ import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { setLanguagePreference } from "@/i18n";
 import { p4Api } from "@/lib/p4";
 import { defaultPrefs } from "@/lib/prefs";
@@ -10,6 +11,7 @@ import { P4Provider, useP4, useP4Pick } from "./p4-context";
 import type { P4Changelist } from "@/types/p4";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn() }));
 vi.mock("@/components/p4/p4-connection-dialog", () => ({ P4ConnectionDialog: () => null }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), info: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 const tab = { id: "p4:/workspace", kind: "repo", vcs: "perforce", path: "/workspace", name: "example" };
@@ -93,13 +95,74 @@ it("shows Pending files before status enrichment and updates their conflict stat
   expect(diff).toHaveBeenCalledOnce();
 });
 
+afterEach(() => { model.prefs.p4ConfirmLargeSync = false; });
+
+it("never interprets an empty selection as a workspace sync", async () => {
+  model.prefs.p4ConfirmLargeSync = true;
+  const count = vi.spyOn(p4Api, "syncCount");
+  await act(async () => {
+    await state.sync([]);
+    await state.sync(["//"]);
+    await state.sync(["//depot/readme", ""]);
+  });
+  expect(count).not.toHaveBeenCalled();
+  expect(p4Api.sync).not.toHaveBeenCalled();
+});
+
+it("checks the selected paths, stops before downloading on refusal and allows exactly the threshold", async () => {
+  model.prefs.p4ConfirmLargeSync = true;
+  const paths = ["//depot/images/..."];
+  const count = vi.spyOn(p4Api, "syncCount").mockResolvedValueOnce(1001).mockResolvedValueOnce(1000);
+  vi.mocked(confirm).mockResolvedValueOnce(false);
+  await act(async () => state.sync(paths));
+  expect(count).toHaveBeenCalledWith(state.connection, paths, "activity", undefined);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(p4Api.sync).not.toHaveBeenCalled();
+  expect(state.busy).toBe(false);
+  await act(async () => state.sync(paths));
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(p4Api.sync).toHaveBeenCalledOnce();
+});
+
+it("does not transfer after the workspace changes while the confirmation is open", async () => {
+  model.prefs.p4ConfirmLargeSync = true;
+  vi.spyOn(p4Api, "syncCount").mockResolvedValueOnce(1001);
+  let accept!: (accepted: boolean) => void;
+  vi.mocked(confirm).mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+  let pending!: Promise<void>;
+  await act(async () => { pending = state.sync(["//depot/sample.txt"]); });
+  expect(confirm).toHaveBeenCalledOnce();
+  model.activeTab = { ...tab, id: "p4:/second", path: "/second" };
+  try {
+    await act(async () => root.render(<P4Provider><Capture /><HistorySubscriber /></P4Provider>));
+    await act(async () => { accept(true); await pending; });
+    expect(p4Api.sync).not.toHaveBeenCalled();
+  } finally {
+    model.activeTab = tab;
+  }
+});
+
+it("never starts a sync after a failed count and checks History Get Latest before approval", async () => {
+  model.prefs.p4ConfirmLargeSync = true;
+  const count = vi.spyOn(p4Api, "syncCount").mockRejectedValueOnce(new Error("Count unavailable")).mockResolvedValueOnce(1500);
+  await act(async () => state.sync(["//depot/sample.txt"]));
+  expect(p4Api.sync).not.toHaveBeenCalled();
+  const request = { paths: [], changeId: "123", mode: "latest", value: "", force: false, safe: false,
+    changelistFilesOnly: false, removeNotInLabel: false, preview: false } as const;
+  vi.mocked(confirm).mockResolvedValueOnce(true);
+  await act(async () => { await state.getRevision({ ...request, paths: [] }); });
+  expect(count).toHaveBeenLastCalledWith(state.connection, [], "activity", request);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(p4Api.getRevision).toHaveBeenCalledWith(state.connection, request, "activity");
+});
+
 it("reports partial sync as one warning and finishes refreshing and releasing the workspace", async () => {
-  await act(async () => state.sync());
+  await act(async () => state.sync(["//depot/sample.txt"]));
   expect(toast.warning).toHaveBeenCalledExactlyOnceWith("Skipped 2 writable files");
   expect(toast.error).not.toHaveBeenCalled(); expect(toast.success).not.toHaveBeenCalled();
   expect(p4Api.refreshPending).toHaveBeenCalled();
   expect(model.runActivity).toHaveBeenCalledExactlyOnceWith("Getting latest", "example", expect.any(Function), true, tab.id);
-  expect(p4Api.sync).toHaveBeenCalledWith(expect.objectContaining({ client: "example" }), [], "activity", false);
+  expect(p4Api.sync).toHaveBeenCalledWith(expect.objectContaining({ client: "example" }), ["//depot/sample.txt"], "activity", false);
   expect(state.busy).toBe(false);
 });
 
@@ -116,7 +179,7 @@ it("reports busy and unreplaceable files once after the sync completes", async (
   vi.mocked(p4Api.sync).mockResolvedValueOnce({
     output: { ...skipped, failed: false, warnings: { inUse: 2, targetExists: 1 } }, autoResolve: null,
   });
-  await act(async () => state.sync());
+  await act(async () => state.sync(["//depot/sample.txt"]));
   expect(toast.warning).toHaveBeenCalledExactlyOnceWith("Skipped 2 files in use by another process · Skipped 1 file because the existing target could not be replaced");
   expect(toast.success).not.toHaveBeenCalled();
   expect(toast.error).not.toHaveBeenCalled();
@@ -125,7 +188,7 @@ it("reports busy and unreplaceable files once after the sync completes", async (
 
 it("keeps a mixed transport failure as an error", async () => {
   vi.mocked(p4Api.sync).mockResolvedValueOnce({ output: { ...skipped, diagnostics: 1, firstDiagnostic: "TCP receive failed." }, autoResolve: null });
-  await act(async () => state.sync());
+  await act(async () => state.sync(["//depot/sample.txt"]));
   expect(toast.error).toHaveBeenCalledExactlyOnceWith("TCP receive failed. · Skipped 2 writable files");
   expect(toast.warning).not.toHaveBeenCalled(); expect(state.busy).toBe(false);
 });
@@ -143,13 +206,13 @@ it("refreshes after cancelling Get latest and unlocks the workspace for a retry"
   let finishRefresh!: (changes: P4Changelist[]) => void;
   vi.mocked(p4Api.refreshPending).mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve; }));
   vi.mocked(p4Api.sync).mockRejectedValueOnce("Cancelled");
-  await act(async () => state.sync());
+  await act(async () => state.sync(["//depot/sample.txt"]));
   expect(toast.info).toHaveBeenCalledExactlyOnceWith("Cancelled: Get latest");
   expect(toast.error).not.toHaveBeenCalled();
   expect(toast.success).not.toHaveBeenCalled();
   expect(p4Api.refreshPending).toHaveBeenCalledOnce();
   expect(state.busy).toBe(false);
-  await act(async () => state.sync());
+  await act(async () => state.sync(["//depot/sample.txt"]));
   expect(p4Api.sync).toHaveBeenCalledTimes(2);
   await act(async () => finishRefresh([]));
 });

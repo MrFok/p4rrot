@@ -3,6 +3,7 @@ import { act, useContext, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { p4Api } from "@/lib/p4";
+import { beginOfflineEdit } from "@/lib/p4-workspace-scan";
 import { loadOfflineHistory, saveOfflineHistory } from "@/lib/p4-offline-history";
 import { defaultPrefs } from "@/lib/prefs";
 import type { P4Changelist } from "@/types/p4";
@@ -44,6 +45,21 @@ afterEach(async () => {
 async function render() {
   await act(async () => root.render(<P4Provider><Capture /></P4Provider>));
 }
+
+it("keeps the session during a transport failure and clears the indicator on recovery", async () => {
+  await render();
+  const read = vi.spyOn(p4Api, "refreshPending").mockRejectedValueOnce(new Error("Perforce client error:\nConnect to server failed; check P4PORT."))
+    .mockResolvedValueOnce([]);
+  await act(async () => state.refresh(true));
+  expect(state.disconnected).toBe(true);
+  expect(state.connection).toEqual(connection);
+  expect(state.offline).toBe(false);
+  await act(async () => state.refresh());
+  expect(state.disconnected).toBe(false);
+  read.mockRejectedValueOnce({ code: "p4LoginRequired", message: "Perforce login is required." });
+  await act(async () => state.refresh(true));
+  expect(state.disconnected).toBe(false);
+});
 
 it("does not fetch a diff when a quiet pending read completes offline", async () => {
   await render();
@@ -111,9 +127,36 @@ it("keeps viewed paths when empty submitted rows reload and history is saved", a
   await act(async () => state.selectSubmitted("41"));
   await act(async () => state.loadSubmitted());
   await act(async () => state.workOffline());
+  expect(state.offlineContext?.users.get("42")).toBe("alice");
   const snapshot = state.cachedChanges!;
   expect(snapshot.submitted.flatMap(row => row.files)).toEqual([{ depotPath: "//depot/42" }, { depotPath: "//depot/41" }]);
   saveOfflineHistory(tab.path, snapshot);
   expect(loadOfflineHistory(tab.path)).toEqual(snapshot);
   expect(describe).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the current local view when going offline without exposing a live connection", async () => {
+  await render();
+  await act(async () => state.setView("workspace"));
+  await act(async () => state.workOffline());
+  expect(state.view).toBe("workspace");
+  expect(state.connection).toBeNull();
+  expect(state.offlineContext?.client).toBe(connection.client);
+});
+
+it("holds reconnect until the offline checkout and reminder write have finished", async () => {
+  await render();
+  await act(async () => state.workOffline());
+  let release!: () => void;
+  await act(async () => { release = beginOfflineEdit(tab.path)!; });
+  try {
+    expect(state.busy).toBe(true);
+    await act(async () => state.reconnectAndReview());
+    expect(state.offline).toBe(true);
+  } finally {
+    await act(async () => release());
+  }
+  expect(state.busy).toBe(false);
+  await act(async () => state.reconnectAndReview());
+  expect(state.offline).toBe(false);
 });

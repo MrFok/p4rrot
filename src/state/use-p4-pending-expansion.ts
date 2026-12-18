@@ -1,3 +1,4 @@
+import { useExpansion, useExpansionScope, usePendingLegacy, type ExpansionOwner } from "./use-p4-expansion";
 import { useWorkspacePick } from "@/state/workspace-context";
 
 export function pendingGroups(saved: readonly string[] | undefined, selected: string, section: "change" | "shelf") {
@@ -11,13 +12,18 @@ export function updatePendingGroups(saved: readonly string[] | undefined, select
     .concat([...pendingGroups(saved, selected, other)].map(id => `${other}:${id}`));
 }
 
-export function useP4PendingExpansion(path: string, selected: string) {
-  const {p4PendingExpanded, setP4PendingExpanded} = useWorkspacePick(["p4PendingExpanded", "setP4PendingExpanded"]);
-  const saved = p4PendingExpanded[path];
+export function useP4PendingExpansion(owner: ExpansionOwner, selected: string) {
+  const { p4PendingExpanded } = useWorkspacePick(["p4PendingExpanded"]);
+  const root = typeof owner === "string" ? owner : owner?.root ?? "";
+  const scope = useExpansionScope(owner);
+  const legacy = usePendingLegacy(scope, root, p4PendingExpanded?.[root]);
+  const [saved, updateGroups] = useExpansion(scope, "pending", legacy);
   return {
     openChanges: pendingGroups(saved, selected, "change"),
     shelvedOpen: pendingGroups(saved, selected, "shelf"),
-    setExpanded: (update: (current:Set<string>) => Set<string>) => setP4PendingExpanded(path, current => updatePendingGroups(current, selected, "change", update)),
-    setShelvedOpen: (update: (current:Set<string>) => Set<string>) => setP4PendingExpanded(path, current => updatePendingGroups(current, selected, "shelf", update)),
+    setExpanded: (update: (current: Set<string>) => Set<string>) =>
+      updateGroups(current => updatePendingGroups(current, selected, "change", update)),
+    setShelvedOpen: (update: (current: Set<string>) => Set<string>) =>
+      updateGroups(current => updatePendingGroups(current, selected, "shelf", update)),
   };
 }

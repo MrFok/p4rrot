@@ -5,7 +5,7 @@ import type { ChangeDraft } from "./p4-change-dialog";
 import type { P4Connection, P4Revision } from "@/types/p4";
 
 export type P4TreeEntry = FileTreeEntry & { ruleIgnored: boolean; p4Status: string };
-type Snapshot = { entries: Record<string, P4TreeEntry[]>; open: string[]; epoch: number };
+type Snapshot = { entries: Record<string, P4TreeEntry[]>; epoch: number };
 type Trees = Record<"workspace" | "depot", WeakMap<P4Connection, Snapshot>>;
 
 // P4 sessions retain their connection object across view changes and replace it on
@@ -13,7 +13,8 @@ type Trees = Record<"workspace" | "depot", WeakMap<P4Connection, Snapshot>>;
 type Cache = Trees & {
   drafts: ReturnType<typeof createDraftStore>;
   submitted: WeakMap<P4Connection, SubmittedSnapshot>;
-  pending: WeakMap<P4Connection, { filter: string; grouped: boolean; scrollTop: number }>;
+  pendingLayout: WeakMap<P4Connection, { filter: string; scrollTop: number }>;
+  pending: WeakMap<P4Connection, { filter: string; scrollTop: number }>;
   shelves: WeakMap<P4Connection, { user: string; client: string; query: string; id: string; file: string }>;
   revisions: WeakMap<P4Connection, Map<string, P4Revision>>;
 };
@@ -55,6 +56,7 @@ export function P4TreeCacheProvider({children}: {children: ReactNode}) {
     workspace: new WeakMap(),
     depot: new WeakMap(),
     submitted: new WeakMap(),
+    pendingLayout: new WeakMap(),
     pending: new WeakMap(),
     drafts: createDraftStore(),
     shelves: new WeakMap(),

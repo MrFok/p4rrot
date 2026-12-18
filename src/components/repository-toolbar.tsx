@@ -7,7 +7,7 @@ export function RepositoryRefButton({children, className, ...props}: Omit<Compon
 }
 
 export function RepositoryActions({children}: {children: ReactNode}) {
-  return <div className="flex h-7 shrink-0 items-center gap-1.5 rounded-[min(var(--radius-md),12px)] border border-input bg-secondary px-0.5">{children}</div>;
+  return <div className="flex h-7 shrink-0 items-center gap-1.5 [--toolbar-radius:min(var(--radius-md),12px)] rounded-[var(--toolbar-radius)] border border-input bg-secondary px-0.5">{children}</div>;
 }
 
 export function ToolbarButton({label, badge, children, className, ...props}: ComponentProps<typeof Button> & {label: string; badge?: number}) {

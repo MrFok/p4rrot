@@ -48,16 +48,18 @@ interface FileTreeProps {
 
 /** A selectable root folder that keeps its lazily loaded children mounted. */
 export function FileTreeRoot({
-  entry, selected, onOpenDirectory, menu, revealKey, children,
+  entry, selected, onOpenDirectory, menu, revealKey, children, expansion,
 }: {
   entry: FileTreeEntry;
+  expansion?: { expanded: boolean; onToggle: () => void };
   selected: string | null;
   onOpenDirectory: (path: string) => void;
   menu?: (entry: FileTreeEntry) => ReactNode;
   revealKey?: string | number;
   children: ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(true);
+  const [localExpanded, setExpanded] = useState(true);
+  const expanded = expansion?.expanded ?? localExpanded;
   const [lastReveal, setLastReveal] = useState(revealKey);
   if (lastReveal !== revealKey) {
     setLastReveal(revealKey);
@@ -65,7 +67,7 @@ export function FileTreeRoot({
   }
   return <>
     <TreeRow item={entry} depth={0} expanded={expanded} selected={selected}
-      onToggle={() => setExpanded(current => !current)} onOpenDirectory={onOpenDirectory}
+      onToggle={expansion?.onToggle ?? (() => setExpanded(current => !current))} onOpenDirectory={onOpenDirectory}
       onOpenFile={onOpenDirectory} menu={menu} />
     <div hidden={!expanded} className={expanded ? "flex min-h-0 flex-1 flex-col" : undefined}>{children}</div>
   </>;

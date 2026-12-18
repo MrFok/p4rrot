@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { FilePenIcon, FolderOpenIcon, RefreshCwIcon, WifiIcon } from "lucide-react";
 import { toast } from "sonner";
 import { FileTreeFilter, FileTreeRoot, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
@@ -9,26 +9,36 @@ import { useTranslation } from "@/i18n";
 import { joinRoot } from "@/lib/file-search";
 import { normalizeRepoPath } from "@/lib/format";
 import { gitApi } from "@/lib/git";
-import { p4Api } from "@/lib/p4";
+import { p4ActionStatus, p4Api } from "@/lib/p4";
 import { onWorkspaceAction } from "@/lib/p4-navigation";
-import { offlineFiles, offlineWorkspace, rememberOfflineFile } from "@/lib/p4-workspace-scan";
+import { beginOfflineEdit, offlineEditPending, offlineFiles, offlineWorkspace, rememberOfflineFile, watchOfflineEdits } from "@/lib/p4-workspace-scan";
 import { useP4Pick } from "@/state/p4-context";
 import { useWorkspacePick } from "@/state/workspace-context";
-import type { P4DirEntry } from "@/types/p4";
+import type { P4DirEntry, P4File } from "@/types/p4";
 import { CopyItem } from "./p4-menu-items";
 import { OfflineHistory } from "./p4-offline-history";
-
-const navigation = new Map<string, { open: Set<string>; selected: string }>();
+import { useTreeCache } from "./p4-tree-cache";
+import { FileRevisionNumbers } from "./file-revision-numbers";
+import { fileDecoration } from "./file-status-icon";
+import { PreviewPath, PreviewToggle } from "./p4-preview-controls";
+import { usePreviewHidden } from "./use-preview-hidden";
+import { diffLabels } from "./p4-diff-labels";
+import { P4Diff } from "./p4-diff";
+import { useExpansionScope } from "@/state/use-p4-expansion";
+import { useDirectoryExpansion } from "./use-directory-expansion";
+import { localNavigation as navigation, localPath } from "./local-navigation";
+import { TreeMode } from "./tree-mode";
+import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 
 function below(path: string, folder: string) {
   return path.startsWith(folder + "/") || path.startsWith(folder + "\\");
 }
 
-function survivesListing(path: string, folder: string, files: P4DirEntry[], directory: boolean) {
+function survivesListing(path: string, folder: string, files: P4DirEntry[]) {
   if (folder && !below(path, folder)) return true;
   const relative = folder ? path.slice(folder.length + 1) : path;
   const [name, child] = relative.split(/[/\\]/);
-  return files.some(file => file.name === name && file.dir === (directory || child !== undefined));
+  return files.some(file => file.name === name && file.dir === (child !== undefined));
 }
 
 export function P4Offline() {
@@ -38,59 +48,81 @@ export function P4Offline() {
 
 function LocalFiles({ root }: { root: string }) {
   const { t } = useTranslation();
-  const { view, setView, reconnectAndReview } = useP4Pick(["view", "setView", "reconnectAndReview"]);
-  const [entries, setEntries] = useState<Record<string, P4DirEntry[]>>({});
-  const key = normalizeRepoPath(root);
-  const [open, setOpen] = useState(() => navigation.get(key)?.open ?? new Set<string>());
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(() => navigation.get(key)?.selected ?? "");
-  useLayoutEffect(() => {
-    navigation.set(key, { open, selected });
-  }, [key, open, selected]);
-  const [workspace] = useState(() => offlineWorkspace(root));
-  const [edits, setEdits] = useState(() => offlineFiles(workspace));
-  const [editing, setEditing] = useState(false);
-  const [error, setError] = useState("");
-  const requests = useRef(new Map<string, symbol>());
-  const busy = useRef(false);
-  const load = useCallback(function read(folder: string) {
-    const token = Symbol();
-    requests.current.set(folder, token);
-    return p4Api.offlineList(root, folder).then(files => {
-      if (requests.current.get(folder) !== token) return;
-      setEntries(current => ({ ...current, [folder]: files }));
-      setOpen(current => new Set([...current].filter(path => survivesListing(path, folder, files, true))));
-      setSelected(path => survivesListing(path, folder, files, false) ? path : "");
-      const restored = navigation.get(key);
-      for (const file of files) {
-        if (file.dir && (restored?.open.has(file.path) || below(restored?.selected ?? "", file.path))) {
-          void read(file.path);
-        }
+  const { view, setView, reconnectAndReview, offlineContext } = useP4Pick(["view", "setView", "reconnectAndReview", "offlineContext"]);
+  const cache = useTreeCache("workspace");
+  const snapshot = offlineContext && cache?.get(offlineContext.treeKey);
+  const folders = useMemo(() => new Map(Object.entries(snapshot?.entries ?? {}).map(([folder, files]) =>
+    [normalizeRepoPath(folder), files])), [snapshot]);
+  const pending = useMemo(() => {
+    const files = new Map<string, P4File>();
+    offlineContext?.pending.forEach(change => {
+      for (const file of change.files) {
+        if (!file.shelved && file.localPath) files.set(normalizeRepoPath(file.localPath), file);
       }
-    }).catch(() => {
-      if (requests.current.get(folder) === token) setError(t("p4.offlineReadError"));
     });
-  }, [key, root, t]);
+    return files;
+  }, [offlineContext]);
+  const panels = usePanelGroupLayout("p4Files");
+  const [entries, setEntries] = useState<Record<string, FileTreeEntry[]>>({});
+  const [workspace] = useState(() => offlineWorkspace(root));
+  const scope = useExpansionScope(offlineContext?.treeKey ?? workspace);
+  const [previewHidden, setPreviewHidden] = usePreviewHidden(offlineContext?.treeKey ?? workspace, "workspace");
+  const collapsed = view === "workspace" && previewHidden;
+  const [epoch, setEpoch] = useState(0);
+  const [showSnapshot, setShowSnapshot] = useState(view === "pending");
+  const [query, setQuery] = useState("");
+  const key = normalizeRepoPath(root);
+  const [selected, setSelected] = useState(() => navigation.get(key) ?? "");
+  useLayoutEffect(() => {
+    navigation.set(key, selected);
+  }, [key, selected]);
+  const [edits, setEdits] = useState(() => offlineFiles(workspace));
+  const editing = useSyncExternalStore(watchOfflineEdits, () => offlineEditPending(root));
+  const [error, setError] = useState("");
+  const load = useCallback((folder: string, live: () => boolean) =>
+    p4Api.offlineList(root, folder).then(files => {
+      if (!live()) return;
+      const known = folders.get(folder ? normalizeRepoPath(joinRoot(root, folder)) : "");
+      const statuses = new Map(known?.map(file => [normalizeRepoPath(file.path), file]));
+      const rows = files.map(file => {
+        if (file.dir) return file;
+        const path = normalizeRepoPath(joinRoot(root, file.path));
+        const cached = statuses.get(path);
+        if (cached && !cached.dir) {
+          const { nameClassName, icon, iconTitle, suffix, ignored } = cached;
+          return { ...file, nameClassName, icon, iconTitle, suffix, ignored };
+        }
+        const opened = pending.get(path);
+        return opened ? { ...file, ...fileDecoration(opened, p4ActionStatus(opened.action)),
+          suffix: <FileRevisionNumbers file={opened} prefix="" /> } : file;
+      });
+      setEntries(current => ({ ...current, [folder]: rows }));
+      setSelected(path => survivesListing(path, folder, files) ? path : "");
+      return files;
+    }).catch(error => {
+      if (live()) setError(t("p4.offlineReadError"));
+      throw error;
+    }), [folders, pending, root, t]);
+  const tree = useDirectoryExpansion({ scope, mode: "workspace", active: true, epoch, entries, load });
 
-  useEffect(() => {
-    const pending = requests.current;
-    void load("");
-    return () => pending.clear();
-  }, [load]);
+  function selectLocal(path: string) {
+    setShowSnapshot(false);
+    setSelected(path);
+  }
 
-  function toggle(path: string) {
-    const next = new Set(open);
-    if (!next.delete(path)) {
-      next.add(path);
-      void load(path);
-    }
-    setOpen(next);
+  function reveal(path: string | null, cachedDiff = false) {
+    setShowSnapshot(cachedDiff);
+    const relative = path ? localPath(root, path) : "";
+    setSelected(relative);
+    if (!relative) return;
+    const parents = [...relative.matchAll(/[/\\]/g)].map(part => relative.slice(0, part.index));
+    tree.reveal(parents);
   }
 
   const checkout = useCallback(async (path: string) => {
-    if (!path || busy.current || edits.includes(path)) return;
-    busy.current = true;
-    setEditing(true);
+    if (!path || edits.includes(path)) return;
+    const release = beginOfflineEdit(root);
+    if (!release) return;
     setError("");
     try {
       await p4Api.offlineEdit(root, path);
@@ -104,12 +136,15 @@ function LocalFiles({ root }: { root: string }) {
     } catch {
       setError(t("p4.offlineEditError"));
     } finally {
-      busy.current = false;
-      setEditing(false);
+      release();
     }
   }, [edits, root, workspace, setView, t]);
 
-  useEffect(() => onWorkspaceAction("checkout", () => void checkout(selected)), [checkout, selected]);
+  const parent = selected.slice(0, Math.max(0, selected.lastIndexOf("/"), selected.lastIndexOf("\\")));
+  const available = entries[parent]?.some(file => !file.dir && file.path === selected);
+  useEffect(() => onWorkspaceAction("checkout", () => {
+    if (available) void checkout(selected);
+  }), [available, checkout, selected]);
 
   const label = (path: string) => tracked.has(path) ? t("p4.needsReview") : t("p4.checkOut");
   const editor = (file: string) => void gitApi.openInEditor(joinRoot(root, file)).catch(() => toast.error(t("p4.editorFailed")));
@@ -134,52 +169,86 @@ function LocalFiles({ root }: { root: string }) {
     [dir, files.filter(file => file.dir || file.name.toLowerCase().includes(needle))])) : entries;
   const tracked = new Set(edits);
   const rootEntry = { path: "", name: root.split(/[/\\]/).filter(Boolean).at(-1) || root, dir: true };
-  return <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+  const diff = view === "pending" && showSnapshot ? offlineContext?.diff : null;
+  const captions = diff && !("unavailable" in diff) && offlineContext?.selectedFile
+    ? diffLabels(offlineContext.selectedShelved
+      ? { kind: "shelf", changeId: offlineContext.selectedChange, path: offlineContext.selectedFile }
+      : { kind: "opened", path: offlineContext.selectedFile }, diff, offlineContext.selectedChange)
+    : undefined;
+  const showLocal = selected && !diff;
+  const empty = !selected && !diff && !edits.length && !error;
+  const review = (
+    <section className="absolute inset-0 flex min-h-0 flex-col">
+      <header className={`flex min-h-10 flex-wrap items-center gap-1 px-3 py-1 ${diff ? "order-last border-t" : empty ? "absolute inset-x-0 top-0" : "border-b"}`}>
+        {diff && <span className="text-xs text-status-warning">{t("p4.offlineCachedDiff")}</span>}
+        {showLocal && <PreviewPath path={joinRoot(root, selected)} />}
+        <Button className="ml-auto" size="icon-xs" variant="ghost" aria-label={t("p4.refresh")} onClick={() => {
+          setError("");
+          setEpoch(current => current + 1);
+        }}><RefreshCwIcon /></Button>
+        <Button size="xs" variant="ghost" disabled={editing} onClick={reconnectAndReview}><WifiIcon />{t("p4.onlineReview")}</Button>
+      </header>
+      {error && <p role="alert" className="px-3 py-2 text-xs text-destructive">{error}</p>}
+      {showLocal && <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1 text-xs">
+        {!tracked.has(selected) && <Button size="xs" variant="outline" title={t("p4.offlineHint")}
+          disabled={!available || editing} onClick={() => void checkout(selected)}>
+          <FilePenIcon />{t("p4.checkOut")}
+        </Button>}
+        <Button size="xs" variant="ghost" disabled={!available} onClick={() => editor(selected)}>{t("git-files.openEditor")}</Button>
+        <span className="text-muted-foreground" title={t("p4.offlineHint")}>{t("p4.offlineLocal")}</span>
+      </div>}
+      {edits.length > 0 && <details className="order-1 max-h-[40%] overflow-auto border-b px-3 text-xs">
+        <summary className="cursor-pointer py-2 text-status-warning">{t("p4.needsReview")} ({edits.length})</summary>
+        {edits.map(path => <ContextMenu key={path}><ContextMenuTrigger asChild>
+          <button title={path} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-muted"
+            onClick={() => reveal(joinRoot(root, path))} onDoubleClick={() => editor(path)}>
+            <FilePenIcon className="size-3.5 text-status-warning" /><span className="truncate">{path}</span>
+          </button>
+        </ContextMenuTrigger>{menu({ path, name: path, dir: false })}</ContextMenu>)}
+      </details>}
+      {diff ? <div className="relative min-h-0 flex-1">
+        <P4Diff cached diff={diff} captions={captions} loading={false} empty={t("p4.noDifferencesInThisFile")} />
+      </div> : !selected && <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">{t("p4.selectAFile")}</div>}
+    </section>
+  );
+  return <ResizablePanelGroup {...panels} disabled={collapsed} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
     <ResizablePanel id="p4-tree" defaultSize="23%" minSize="185px" maxSize="38%">
       <div className="absolute inset-0 flex min-h-0 flex-col">
-        <FileTreeFilter title={t("p4.workspace")} query={query} onQuery={setQuery} placeholder={t("p4.filterFiles")} />
+        <FileTreeFilter leading={<>
+          <TreeMode mode="workspace" />
+          {view === "workspace" && <PreviewToggle panel="p4-file-main" hidden={collapsed} onToggle={() => setPreviewHidden(!collapsed)} />}
+        </>} title={t("p4.workspace")} query={query} onQuery={setQuery} placeholder={t("p4.filterFiles")} />
         <div className="flex min-h-0 flex-1 flex-col py-1">
-          <FileTreeRoot entry={rootEntry} selected={selected || null} onOpenDirectory={() => setSelected("")} menu={menu}>
-            <VirtualFileTree dir="" depth={1} entries={visible} open={open} selected={selected || null}
+          <FileTreeRoot expansion={{ expanded: tree.expanded, onToggle: () => tree.toggle("") }}
+            entry={rootEntry} selected={selected || null} onOpenDirectory={() => selectLocal("")} menu={menu}>
+            <VirtualFileTree dir="" depth={1} entries={visible} open={tree.open} loading={tree.loading} selected={selected || null}
               selectedClassName="p4-selected-row"
-              onOpenFile={setSelected} onToggle={toggle} menu={menu}
+              fileSelection={{ paths: new Set(selected ? [selected] : []), onClick: selectLocal, onDoubleClick: editor }}
+              onOpenFile={selectLocal} onToggle={tree.toggle} menu={menu}
               trailing={item => tracked.has(item.path) && <FilePenIcon aria-label={t("p4.needsReview")} className="size-3.5 text-amber-500" />} />
           </FileTreeRoot>
         </div>
       </div>
     </ResizablePanel>
-    <ResizableHandle withHandle />
-    <ResizablePanel id="p4-offline-changes">
-      <section className="absolute inset-0 flex min-h-0 flex-col">
-        <header className="flex min-h-10 flex-wrap items-center gap-2 border-b px-3 py-1.5">
-          <h2 className="text-sm font-medium">{t(view === "submitted" ? "p4.submitted" : view === "workspace" ? "p4.workspace" : "p4.pending")}</h2>
-          <Button size="icon-xs" variant="ghost" aria-label={t("p4.refresh")} onClick={() => {
-            setError("");
-            void load("");
-          }}><RefreshCwIcon /></Button>
-          <Button className="ml-auto" size="xs" disabled={editing} onClick={reconnectAndReview}><WifiIcon />{t("p4.onlineReview")}</Button>
-        </header>
-        <div className="min-h-0 flex-1 overflow-auto p-4 text-xs">
-          <p className="text-muted-foreground">{t("p4.offlineHint")}</p>
-          {error && <p role="alert" className="my-2 text-destructive">{error}</p>}
-          {selected && <div className="mt-3 flex flex-wrap items-center gap-2 border-y py-2">
-            <span className="min-w-0 flex-1 truncate font-mono" title={selected}>{selected}</span>
-            <Button size="xs" variant="outline" disabled={editing || tracked.has(selected)} onClick={() => void checkout(selected)}>
-              <FilePenIcon />{label(selected)}
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => editor(selected)}>{t("git-files.openEditor")}</Button>
-          </div>}
-          {edits.length > 0 && <div className="mt-4">
-            <h3 className="mb-1 font-semibold text-amber-600 dark:text-amber-400">{t("p4.needsReview")} ({edits.length})</h3>
-            {edits.map(path => <ContextMenu key={path}><ContextMenuTrigger asChild>
-              <button className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-muted" onClick={() => setSelected(path)}>
-                <FilePenIcon className="size-3.5 text-amber-500" /><span className="truncate font-mono">{path}</span>
-              </button>
-            </ContextMenuTrigger>{menu({ path, name: path, dir: false })}</ContextMenu>)}
-          </div>}
-          <OfflineHistory root={root} />
-        </div>
-      </section>
+    <ResizableHandle hidden={collapsed} />
+    <ResizablePanel id="p4-file-main" hidden={collapsed} defaultSize="77%" minSize="60%">
+      {view === "workspace" ? review : <OfflinePanels key={view} root={root} onFile={reveal} history={view === "submitted"}>{review}</OfflinePanels>}
+    </ResizablePanel>
+  </ResizablePanelGroup>;
+}
+
+function OfflinePanels({ root, history, onFile, children }: { root: string; onFile: (path: string | null, cachedDiff: boolean) => void; history: boolean; children: React.ReactNode }) {
+  const { offlineContext } = useP4Pick(["offlineContext"]);
+  const [hidden, setHidden] = usePreviewHidden(offlineContext?.treeKey ?? offlineWorkspace(root), history ? "submitted" : "pending");
+  const layout = usePanelGroupLayout(history ? "p4Submitted" : "p4Pending");
+  return <ResizablePanelGroup {...layout} disabled={hidden} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+    <ResizablePanel id={history ? "p4-submitted-list" : "p4-pending-tree"} defaultSize={history ? "40%" : "42%"}
+      minSize={history ? "28%" : "265px"} maxSize={history ? "56%" : "68%"}>
+      <OfflineHistory root={root} hidden={hidden} onTogglePreview={() => setHidden(!hidden)} onFile={onFile} />
+    </ResizablePanel>
+    <ResizableHandle hidden={hidden} />
+    <ResizablePanel hidden={hidden} id={history ? "p4-submitted-main" : "p4-diff"} defaultSize={history ? "60%" : "58%"} minSize={history ? "36%" : "30%"}>
+      {children}
     </ResizablePanel>
   </ResizablePanelGroup>;
 }

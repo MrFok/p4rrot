@@ -40,6 +40,23 @@ type Workspace = Owner | string;
 type Reminder = "edits" | "review";
 
 const changed = new EventTarget();
+const editingRoots = new Set<string>();
+
+export function offlineEditPending(root: string) {
+  return editingRoots.has(normalizeRepoPath(root));
+}
+
+export function beginOfflineEdit(root: string) {
+  const key = normalizeRepoPath(root);
+  if (editingRoots.has(key)) return null;
+  editingRoots.add(key);
+  changed.dispatchEvent(new Event("change"));
+  return () => {
+    editingRoots.delete(key);
+    changed.dispatchEvent(new Event("change"));
+  };
+}
+
 const rootOf = (workspace: Workspace) => typeof workspace === "string" ? workspace : workspace.root;
 
 export function watchOfflineEdits(listener: () => void) {

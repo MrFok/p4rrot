@@ -1,6 +1,7 @@
 import type { P4Changelist } from "@/types/p4";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
-import { onShowTree, onWorkspaceAction, type JumpTarget } from "@/lib/p4-navigation";
+import { onRevealFile, onShowTree, onWorkspaceAction, type JumpTarget } from "@/lib/p4-navigation";
+import { openP4File } from "@/lib/p4-open-file";
 import { useChangelistJump } from "./p4-changelist-jump";
 import { CopyItem, FileItems } from "./p4-menu-items";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
@@ -16,7 +17,7 @@ import { P4GetRevisionDialog, type P4RevisionTarget } from "@/components/p4/p4-g
 import { P4MoveDialog } from "@/components/p4/p4-move-dialog";
 import { P4OperationDialog } from "@/components/p4/p4-operation-dialog";
 import type { P4OperationKind } from "@/lib/p4-operation-preview";
-import { t, useTranslation } from "@/i18n";
+import { useTranslation } from "@/i18n";
 import { P4FileHistory } from "@/components/p4/p4-file-history";
 import { P4FileView } from "@/components/p4/p4-file-view";
 import { P4DirectoryHistory } from "@/components/p4/p4-directory-history";
@@ -31,6 +32,7 @@ import {
 } from "@/components/ui/context-menu";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { PreviewPath, PreviewToggle } from "./p4-preview-controls";
+import { usePreviewHidden } from "./use-preview-hidden";
 import { FileTreeSkeleton } from "@/components/skeletons";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { sameRepoPath, normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
@@ -43,7 +45,11 @@ import { useWorkspaceSearch } from "./use-workspace-search";
 import { Button } from "@/components/ui/button";
 import { useFileQuery } from "@/lib/use-file-query";
 import { useP4Pick } from "@/state/p4-context";
-import { useWorkspaceSelect } from "@/state/workspace-context";
+import { useSyncTargets } from "@/state/p4-sync-selection";
+import { rememberSelection } from "./local-navigation";
+import { useExpansionScope } from "@/state/use-p4-expansion";
+import { useDirectoryExpansion } from "./use-directory-expansion";
+import { TreeMode } from "./tree-mode";
 import type { P4Connection, P4DirEntry, P4EntryStatus, P4StatusFlags } from "@/types/p4";
 
 import { useTreeCache, type P4TreeEntry } from "./p4-tree-cache";
@@ -55,8 +61,6 @@ function treeSelection(path: string | null, file = true) {
 
 export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (target: JumpTarget) => void }) {
   const panels = usePanelGroupLayout("p4Files");
-  const [previewHidden, setPreviewHidden] = useState(false);
-  const collapsed = !children && previewHidden;
   const { t } = useTranslation();
   const p4 = useP4Pick([
     "setView", "busy", "pending", "connection", "fileAction", "filesEpoch", "listDepot",
@@ -71,6 +75,8 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
   const { searchText, setQuery, query, inputProps, feedback } = useChangelistJump(onJump);
   const [mode, setMode] = useState<"workspace" | "depot">("workspace");
   const connection = p4.connection;
+  const [previewHidden, setPreviewHidden] = usePreviewHidden(connection, "workspace");
+  const collapsed = !children && previewHidden;
   const connectionKey = JSON.stringify(connection);
   const searchFiles = useCallback(
     async (needle: string) => {
@@ -114,6 +120,14 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
   const [selection, setSelection] = useState(() => treeSelection(null));
   const { path: selected, files, anchor } = selection;
   const selectedIsFile = files.size > 0;
+  const syncTargets = useMemo(() => {
+    if (!selected || selected === "//" || selected.includes("...")) return null;
+    return selectedIsFile ? [...files] : [p4TreeTarget(selected, true)];
+  }, [files, selected, selectedIsFile]);
+  useSyncTargets(connection, children ? null : syncTargets);
+  useEffect(() => {
+    if (root && mode === "workspace") rememberSelection(root, selectedIsFile ? selected : null);
+  }, [root, mode, selected, selectedIsFile]);
   const [diffOpen, setDiffOpen] = useState(false);
   const diffFiles = useMemo(() => {
     if (!diffOpen || !selected) return [];
@@ -136,6 +150,7 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
     setDiffOpen(true);
   });
   const [reveal, setReveal] = useState<TreeReveal | null>(null);
+  const linked = useRef<{ workspace: string; depot: string } | null>(null);
   const [selectionConnection, setSelectionConnection] = useState(connectionKey);
   if (selectionConnection !== connectionKey) {
     setSelectionConnection(connectionKey);
@@ -147,7 +162,8 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
   }
   const [fileView, setFileView] = useState<"file" | "history">("file");
   const revealId = useRef(0);
-  useEffect(() => () => { ++revealId.current; }, [connection]);
+  const locating = useRef<{ id: number; mode: TreeReveal["mode"] } | null>(null);
+  useEffect(() => () => { ++revealId.current; linked.current = null; }, [connectionKey]);
 
   useEffect(() => onWorkspaceAction("checkout", () => {
     if (children || p4.busy || !selected || !selectedIsFile) return;
@@ -155,22 +171,57 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
   }), [children, p4, selected, selectedIsFile]);
 
   const setView = p4.setView;
-  useEffect(() => onShowTree(({ mode, historyPath }) => {
-    const id = ++revealId.current;
-    setMode(mode);
+  const switchTree = useCallback((target: TreeReveal["mode"], historyPath?: string) => {
+    const pending = locating.current;
+    if (!historyPath && pending?.id === revealId.current) pending.mode = target;
+    else ++revealId.current;
+    const id = revealId.current;
+    if (historyPath) linked.current = null;
+    const path = historyPath ?? linked.current?.[target];
+    setMode(target);
     setDiffOpen(false);
-    setSelection(treeSelection(historyPath ?? null));
+    setSelection(treeSelection(path || null));
     setQuery("");
-    setReveal(historyPath ? { id, mode, path: historyPath, dir: false } : null);
+    setReveal(path ? { id, mode: target, path, dir: false } : null);
     if (historyPath) {
       setPreviewHidden(false);
       setFileView("history");
       setView("workspace");
     }
-  }), [setQuery, setView]);
+  }, [setQuery, setView, setPreviewHidden]);
+  useEffect(() => onShowTree(({ mode, historyPath }) => switchTree(mode, historyPath)), [switchTree]);
+
+  const locateFile = useCallback(async (path: string, fromTree = false) => {
+    if (!connection) return;
+    const id = ++revealId.current;
+    const request = { id, mode };
+    locating.current = request;
+    linked.current = null;
+    try {
+      const { local, depot } = await p4Api.locate(connection, path);
+      if (id !== revealId.current) return;
+      if (!local || !depot) {
+        toast.error(t("p4.thatPathIsNotInThisWorkspace"));
+        return;
+      }
+      linked.current = { workspace: local, depot };
+      if (fromTree && request.mode === mode && !query.trim() && path === linked.current[mode]) return;
+      const target = linked.current[request.mode];
+      setQuery("");
+      setReveal({ id, mode: request.mode, path: target, dir: false });
+      setSelection(treeSelection(target));
+      setDiffOpen(false);
+    } catch (caught) {
+      if (id === revealId.current && !isCancelled(caught)) notifyP4Error(errorMessage(caught));
+    } finally {
+      if (locating.current === request) locating.current = null;
+    }
+  }, [connection, mode, query, setQuery, t]);
+  useEffect(() => onRevealFile(path => void locateFile(path)), [locateFile]);
 
   function cancelReveal() {
     ++revealId.current;
+    linked.current = null;
     setReveal(null);
     setDiffOpen(false);
   }
@@ -204,19 +255,19 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
       if (!toggle) return choose(path);
       const next = new Set(files);
       let active: string | null = path;
-      if (next.delete(path)) active = selected && next.has(selected) ? selected : [...next].at(-1) ?? null;
+      if (next.size > 1 && next.delete(path)) active = selected && next.has(selected) ? selected : [...next].at(-1) ?? null;
       else next.add(path);
       select({ path: active, anchor: active, files: next });
+      if (active === path) void locateFile(path, true);
     },
     onDoubleClick(path) {
-      choose(path);
-      setPreviewHidden(false);
-      setDiffOpen(true);
+      void openP4File(connection, { kind: "opened", path });
     },
   };
 
   async function revealLocation(entry: FileTreeEntry, target: "workspace" | "depot") {
     if (!connection) return;
+    linked.current = null;
     const id = ++revealId.current;
     setReveal(null);
     try {
@@ -273,7 +324,7 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
           <CopyItem value={entry.path} label={t("p4.copyFilePath")} />
         </> : <FileItems path={entry.path} source={mode === "workspace" ? { kind: "opened", path: entry.path } : undefined} />}
         <ContextMenuSeparator />
-        <ContextMenuItem disabled={p4.busy} onClick={() => void p4.sync([path])}>
+        <ContextMenuItem disabled={p4.busy || entry.path.includes("...")} onClick={() => void p4.sync([path])}>
           <DownloadIcon />{t("p4.getLatest")}</ContextMenuItem>
         <ContextMenuItem disabled={p4.busy} onSelect={() => setRevisionTarget({ path: entry.path, recursive: entry.dir })}>
           <HistoryIcon />{t("p4.getRevision")}</ContextMenuItem>
@@ -362,7 +413,7 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
             onQuery={value => { cancelReveal(); setSelection(treeSelection(null)); setQuery(value); }}
             placeholder={mode === "depot" ? t("p4.nameOrDepotname") : t("p4.filterFiles")}
             leading={<>
-              <TreeMode mode={mode} onMode={value => { cancelReveal(); setSelection(treeSelection(null)); setMode(value); }} />
+              <TreeMode mode={mode} onMode={switchTree} />
               {!children && <PreviewToggle panel="p4-file-main" hidden={collapsed} onToggle={() => setPreviewHidden(!collapsed)} />}
             </>}
           />
@@ -372,8 +423,9 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
               <>
                 <div className={fileQuery.active || mode !== "workspace" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
                   {seenModes.has("workspace") ? (
-                    <FileTreeRoot key={connectionKey} entry={workspaceRoot} selected={selected} onOpenDirectory={chooseDirectory} menu={fileMenu} revealKey={reveal?.mode === "workspace" ? reveal.id : undefined}>
                     <P4DirectoryTree
+                      rootEntry={workspaceRoot}
+                      active={!fileQuery.active && mode === "workspace"}
                       mode="workspace"
                       key={connectionKey}
                       selected={selected}
@@ -384,13 +436,13 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
                       reveal={reveal?.mode === "workspace" ? reveal : null}
                       menu={fileMenu}
                     />
-                    </FileTreeRoot>
                   ) : null}
                 </div>
                 <div className={fileQuery.active || mode !== "depot" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
                   {seenModes.has("depot") ? (
-                    <FileTreeRoot key={connectionKey} entry={depotRoot} selected={selected} onOpenDirectory={chooseDirectory} menu={fileMenu} revealKey={reveal?.mode === "depot" ? reveal.id : undefined}>
                     <P4DirectoryTree
+                      rootEntry={depotRoot}
+                      active={!fileQuery.active && mode === "depot"}
                       mode="depot"
                       key={connectionKey}
                       selected={selected}
@@ -401,7 +453,6 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
                       reveal={reveal?.mode === "depot" ? reveal : null}
                       menu={fileMenu}
                     />
-                    </FileTreeRoot>
                   ) : null}
                 </div>
                 {fileQuery.active ? (
@@ -495,32 +546,17 @@ export function P4Files({ children, onJump }: { children?: ReactNode; onJump?: (
   );
 }
 
-function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | null, onResolved: (path: string) => void) {
+function useP4DirectoryTree(mode: "workspace" | "depot", active: boolean, reveal: TreeReveal | null, onResolved: (path: string) => void) {
   const { connection, listDir, listDepot, filesEpoch } = useP4Pick(["connection", "listDir", "listDepot", "filesEpoch"]);
   const root = connection?.root ?? "";
   const depot = mode === "depot";
   const cache = useTreeCache(mode);
   const cached = connection ? cache?.get(connection) : undefined;
   const [entries, setEntries] = useState<Record<string, P4TreeEntry[]>>(() => cached?.epoch === filesEpoch ? cached.entries : {});
-  const [open, setOpen] = useState<Set<string>>(() => new Set(cached?.open ?? []));
-  const [failed, setFailed] = useState(false);
-  const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
-  const pending = useRef(new Set<string>());
-  const openRef = useRef(open);
-  const epochRef = useRef(cached?.epoch ?? filesEpoch);
-  const liveRef = useRef(true);
+  const scope = useExpansionScope(connection);
   useEffect(() => {
-    openRef.current = open;
-  }, [open]);
-  useEffect(() => {
-    liveRef.current = true;
-    return () => {
-      liveRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (connection && entries[""]) cache?.set(connection, {entries, open: [...open], epoch: filesEpoch});
-  }, [cache, connection, entries, filesEpoch, open]);
+    if (connection && entries[""]) cache?.set(connection, { entries, epoch: filesEpoch });
+  }, [cache, connection, entries, filesEpoch]);
 
 
   const readDirectory = useCallback((path: string, onNames?: (entries: P4DirEntry[]) => void) =>
@@ -528,73 +564,22 @@ function useP4DirectoryTree(mode: "workspace" | "depot", reveal: TreeReveal | nu
     [depot, listDepot, listDir, root],
   );
 
-  const load = useCallback((path: string, live: () => boolean) => {
-    const epoch = epochRef.current;
-    return publishDirectory(path, depot, connection, names => readDirectory(path, names), setEntries,
-      () => live() && epoch === epochRef.current);
-  }, [connection, depot, readDirectory]);
-
-  useEffect(() => {
-    let live = true;
-    void load("", () => live).catch(() => { if (live) setFailed(true); });
-    return () => { live = false; };
-  }, [load]);
-
-  useEffect(() => {
-    if (epochRef.current === filesEpoch) return;
-    epochRef.current = filesEpoch;
-    let live = true;
-    const visible = new Set(["", ...openRef.current, ...pending.current]);
-    setEntries(current => Object.fromEntries(Object.entries(current).filter(([path]) => visible.has(path))));
-    for (const path of visible) {
-      void load(path, () => live).catch(() => {});
-    }
-    return () => { live = false; };
-  }, [filesEpoch, load]);
-
-  useRevealTree(reveal, readDirectory, setEntries, setOpen, onResolved, directories => {
+  const load = useCallback((path: string, live: () => boolean) =>
+    publishDirectory(path, depot, connection, names => readDirectory(path, names), setEntries, live),
+    [connection, depot, readDirectory],
+  );
+  const tree = useDirectoryExpansion({ scope, mode, root, active, epoch: filesEpoch, entries, load });
+  useRevealTree(reveal, readDirectory, setEntries, tree.reveal, onResolved, filesEpoch, (directories, live) => {
     for (const [directory, shown] of Object.entries(directories)) {
-      void annotateDirectory(directory, shown, depot, connection, setEntries,
-        () => liveRef.current && epochRef.current === filesEpoch);
+      void annotateDirectory(directory, shown, depot, connection, setEntries, live);
     }
   });
-
-  function expand(path: string) {
-    setOpen(current => new Set(current).add(path));
-  }
-  function collapse(path: string) {
-    setOpen(current => withoutPath(current, path));
-  }
-
-  async function loadChildren(path: string, onLoaded?: () => void, onFailure?: () => void) {
-    if (pending.current.has(path)) return;
-    if (entries[path]) {
-      onLoaded?.();
-      return;
-    }
-    pending.current.add(path);
-    setLoading(current => new Set(current).add(path));
-    try {
-      await load(path, () => liveRef.current);
-      if (liveRef.current) onLoaded?.();
-    } catch {
-      if (liveRef.current) onFailure?.();
-    } finally {
-      pending.current.delete(path);
-      if (liveRef.current) setLoading(current => withoutPath(current, path));
-    }
-  }
-
-  return { entries, open, loading, failed, expand, collapse, loadChildren, isPending: (path: string) => pending.current.has(path) };
-}
-
-function withoutPath(paths: ReadonlySet<string>, path: string) {
-  const next = new Set(paths);
-  next.delete(path);
-  return next;
+  return { entries, ...tree };
 }
 
 function P4DirectoryTree({
+  rootEntry,
+  active,
   fileSelection,
   mode,
   selected,
@@ -604,6 +589,8 @@ function P4DirectoryTree({
   reveal,
   menu,
 }: {
+  rootEntry: FileTreeEntry;
+  active: boolean;
   mode: "workspace" | "depot";
   selected: string | null;
   onSelect: (path: string) => void;
@@ -614,33 +601,16 @@ function P4DirectoryTree({
   menu: (entry: FileTreeEntry) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const tree = useP4DirectoryTree(mode, reveal, onResolved);
+  const tree = useP4DirectoryTree(mode, active, reveal, onResolved);
   const { entries, open, loading } = tree;
   const workspace = mode === "workspace";
   const displayedEntries = useMemo(() => workspace ? includeVersionedParents(entries) : entries, [entries, workspace]);
-  const loadingNames = useMemo(() => workspace ? new Set([...loading].filter(path => !entries[path])) : loading, [entries, loading, workspace]);
-
-  function toggle(path: string) {
-    if (!workspace && tree.isPending(path)) return;
-    if (open.has(path)) {
-      tree.collapse(path);
-      return;
-    }
-    if (workspace) {
-      tree.expand(path);
-      void tree.loadChildren(path, undefined, () => tree.collapse(path));
-    } else {
-      void tree.loadChildren(path, () => tree.expand(path));
-    }
-  }
-
-  if (!entries[""]) {
-    if (tree.failed) {
-      return <p className="px-3 py-2 text-xs text-muted-foreground">{t(workspace ? "p4.couldNotReadTheWorkspaceFolder" : "p4.couldNotReadTheDepot")}</p>;
-    }
-    return <FileTreeSkeleton fill label={t(workspace ? "p4.loadingWorkspace" : "p4.loadingDepot")} />;
-  }
-  return (
+  return <FileTreeRoot entry={rootEntry} selected={selected} onOpenDirectory={onSelectDirectory} menu={menu}
+    expansion={{ expanded: tree.expanded, onToggle: () => tree.toggle("") }}>
+    {!entries[""] ? tree.failed
+      ? <p className="px-3 py-2 text-xs text-muted-foreground">{t(workspace ? "p4.couldNotReadTheWorkspaceFolder" : "p4.couldNotReadTheDepot")}</p>
+      : <FileTreeSkeleton fill label={t(workspace ? "p4.loadingWorkspace" : "p4.loadingDepot")} />
+    : (
     <VirtualFileTree
       fileSelection={fileSelection}
       selectedClassName="p4-selected-row"
@@ -650,13 +620,13 @@ function P4DirectoryTree({
       entries={displayedEntries}
       open={open}
       selected={selected}
-      onToggle={(path) => void toggle(path)}
+      onToggle={tree.toggle}
       onOpenFile={onSelect}
       onOpenDirectory={onSelectDirectory}
-      loading={loadingNames}
+      loading={loading}
       menu={menu}
-    />
-  );
+    />)}
+  </FileTreeRoot>;
 }
 
 function p4TreeTarget(path: string, dir: boolean) {
@@ -664,27 +634,6 @@ function p4TreeTarget(path: string, dir: boolean) {
   const trimmed = path.replace(/[/\\]+$/, "");
   if (trimmed.endsWith("...")) return trimmed;
   return trimmed.startsWith("//") ? `${trimmed}/...` : `${trimmed}${trimmed.includes("\\") ? "\\" : "/"}...`;
-}
-
-function TreeMode({
-  mode,
-  onMode,
-}: {
-  mode: "workspace" | "depot";
-  onMode: (mode: "workspace" | "depot") => void;
-}) {
-  useTranslation();
-  const order = useWorkspaceSelect(state => state.prefs.p4TreeOrder);
-  const workspace = { value: "workspace", label: t("p4.workspace") } as const;
-  const depot = { value: "depot", label: t("p4.depot") } as const;
-  return (
-    <SegmentedControl
-      label={t("p4.fileTree")}
-      value={mode}
-      onChange={onMode}
-      options={order === "workspaceFirst" ? [workspace, depot] : [depot, workspace]}
-    />
-  );
 }
 
 function depotPath(relative: string) {
@@ -702,10 +651,12 @@ function useRevealTree(
   reveal: TreeReveal | null,
   load: (dir: string) => Promise<P4DirEntry[]>,
   setEntries: Dispatch<SetStateAction<Record<string, P4TreeEntry[]>>>,
-  setOpen: Dispatch<SetStateAction<Set<string>>>,
+  revealPaths: (paths: string[], listed: string[]) => void,
   onResolved: (path: string) => void,
-  onExpanded?: (directories: Record<string, P4TreeEntry[]>) => void,
+  epoch: number,
+  onExpanded: (directories: Record<string, P4TreeEntry[]>, live: () => boolean) => void,
 ) {
+  const handled = useRef<TreeReveal | null>(null);
   const resolvedRef = useRef(onResolved);
   const expandedRef = useRef(onExpanded);
   useEffect(() => {
@@ -715,7 +666,7 @@ function useRevealTree(
     expandedRef.current = onExpanded;
   }, [onExpanded]);
   useEffect(() => {
-    if (!reveal) return;
+    if (!reveal || reveal === handled.current) return;
     let live = true;
     void expandTree(async (dir) => live ? (await load(dir)).map(presentFile) : [], reveal.path, reveal.dir)
       .then((result) => {
@@ -727,19 +678,16 @@ function useRevealTree(
           }
           return next;
         });
-        setOpen((current) => {
-          const next = new Set(current);
-          for (const dir of result.open) next.add(dir);
-          return next;
-        });
-        expandedRef.current?.(result.entries);
+        handled.current = reveal;
+        revealPaths(result.open, Object.keys(result.entries));
+        expandedRef.current(result.entries, () => live);
         if (result.path !== reveal.path) resolvedRef.current(result.path);
       })
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [reveal, load, setEntries, setOpen]);
+  }, [reveal, load, setEntries, revealPaths, epoch]);
 }
 
 function openedBelow(pending: P4Changelist[], folder: string, mode: "workspace" | "depot") {
@@ -814,7 +762,7 @@ function publishDirectory(
     if (!live()) return;
     const shown = next.map(presentFile);
     setEntries((current) => ({ ...current, [directory]: keepKnownStatus(current[directory], shown) }));
-    void annotateDirectory(directory, shown, depot, connection, setEntries, live);
+    return annotateDirectory(directory, shown, depot, connection, setEntries, live);
   });
 }
 
@@ -867,7 +815,7 @@ function mergeListingStatus(entries: P4TreeEntry[], statuses: P4EntryStatus[], d
       p4Status: status,
       ignored: entry.ruleIgnored && !isVersioned(status),
       ...fileDecoration(found ?? { status }),
-      suffix: found ? <FileRevisionNumbers file={found} /> : undefined,
+      suffix: found ? <FileRevisionNumbers file={found} prefix="" /> : undefined,
       iconTitle: detail ? <FileStatusTip text={detail} /> : undefined,
     };
   });
@@ -912,7 +860,7 @@ function pickStatusFlags(item?: P4StatusFlags): P4StatusFlags {
 function decorateSearchEntry(node: SearchNode, entry: FileTreeEntry): FileTreeEntry {
   if (node.dir) return entry;
   return { ...entry, ...fileDecoration(node),
-    suffix: <FileRevisionNumbers file={node} />,
+    suffix: <FileRevisionNumbers file={node} prefix="" />,
     iconTitle: node.detail ? <FileStatusTip text={node.detail} /> : undefined };
 }
 
@@ -925,7 +873,7 @@ function presentFile(entry: P4DirEntry): P4TreeEntry {
     p4Status: entry.status,
     ignored: entry.ignored && !isVersioned(entry.status),
     ...(!entry.dir && fileDecoration(entry)),
-    suffix: entry.dir ? undefined : <FileRevisionNumbers file={entry} />,
+    suffix: entry.dir ? undefined : <FileRevisionNumbers file={entry} prefix="" />,
     iconTitle: entry.detail ? <FileStatusTip text={entry.detail} /> : undefined,
   };
 }

@@ -10,6 +10,7 @@ import { p4Api } from "@/lib/p4";
 import { gitApi } from "@/lib/git";
 import { openExternalDiff } from "@/lib/diff-tools";
 import { showTree } from "@/lib/p4-navigation";
+import { openP4File } from "@/lib/p4-open-file";
 import { useP4Pick } from "@/state/p4-context";
 import type { P4FileSource } from "@/types/p4";
 
@@ -62,15 +63,14 @@ export function FileItems({ path, source, onHistory }: { path: string; source?: 
   function openWindow(target: FileWindowTarget) {
     void openFileWindow(connection, target, prefs).catch(() => toast.error(t("p4.viewFailed")));
   }
-  async function openWorkspaceFile(reveal: boolean) {
+  async function revealWorkspaceFile() {
     if (!connection) return;
     try {
       const local = path.startsWith("//") ? (await p4Api.locate(connection, path)).local : path;
       if (!local) return toast.error(t("p4.thatPathIsNotInThisWorkspace"));
-      if (reveal) await gitApi.revealInFileManager(local);
-      else await gitApi.openInEditor(local);
+      await gitApi.revealInFileManager(local);
     } catch {
-      toast.error(t(reveal ? "p4.thatPathIsNotInThisWorkspace" : "p4.editorFailed"));
+      toast.error(t("p4.thatPathIsNotInThisWorkspace"));
     }
   }
   return <>
@@ -95,10 +95,10 @@ export function FileItems({ path, source, onHistory }: { path: string; source?: 
         path, base: { kind: "revision", depotPath: source.path, revision: source.revision }, head: { kind: "workspace" },
       } } }).catch(() => toast.error(t("p4.externalDiffFailed")));
     }}><FileDiffIcon />{t("p4.diffWorkspace")}</ContextMenuItem>}
-    {connection && <ContextMenuItem onSelect={() => void openWorkspaceFile(false)}>
+    {connection && <ContextMenuItem onSelect={() => void openP4File(connection, { kind: "opened", path })}>
       <ExternalLinkIcon />{t("git-files.openEditor")}
     </ContextMenuItem>}
-    {source && path.startsWith("//") && <ContextMenuItem onSelect={() => void openWorkspaceFile(true)}>
+    {source && path.startsWith("//") && <ContextMenuItem onSelect={() => void revealWorkspaceFile()}>
       <FolderOpenIcon />{t("p4.fileExplorer")}
     </ContextMenuItem>}
     {source?.kind === "revision" && <CopyItem value={path + "#" + source.revision} label={t("p4.copyRevision")} />}

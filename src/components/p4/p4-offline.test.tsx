@@ -7,14 +7,20 @@ import { setLanguagePreference } from "@/i18n";
 import { forgetOfflineFolders, offlineFiles, offlineFolders } from "@/lib/p4-workspace-scan";
 import { offlineSnapshot, rememberDetail } from "@/lib/p4-offline-history";
 import { OfflineHistory } from "./p4-offline-history";
+
+import { P4TreeCacheProvider, useTreeCache } from "./p4-tree-cache";
+import { FileRevisionNumbers } from "./file-revision-numbers";
+import { fileDecoration } from "./file-status-icon";
 import { P4Offline } from "./p4-offline";
 
 const api = vi.hoisted(() => ({ path: "/work", setView: vi.fn(), offlineList: vi.fn(), offlineEdit: vi.fn(), reconnectAndReview: vi.fn() }));
 vi.mock("@/components/ui/resizable", () => ({ ResizablePanelGroup: ({ children }: {children: ReactNode}) => <div>{children}</div>, ResizablePanel: ({ children }: {children: ReactNode}) => <div>{children}</div>, ResizableHandle: () => null }));
-vi.mock("@/lib/p4", () => ({ p4Api: api }));
+vi.mock("@/state/use-panel-group-layout", () => ({ usePanelGroupLayout: () => ({}) }));
+vi.mock("@/lib/p4", async original => ({ ...await original<typeof import("@/lib/p4")>(), p4Api: api }));
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => api }));
 vi.mock("@/state/workspace-context", () => ({
-  useWorkspacePick: () => ({ activeTab: { kind: "repo", path: api.path } }),
+  useWorkspaceSelect: () => "depotFirst",
+  useWorkspacePick: () => ({ p4PendingExpanded: {}, activeTab: { kind: "repo", path: api.path } }),
 }));
 
 it("tracks only successful offline edits and blocks reconnect until the local write finishes", async () => {
@@ -81,21 +87,23 @@ it("restores navigation by Windows root and drops missing files and renamed fold
     await render("C:/One");
     await act(async () => button("art")!.click());
     await act(async () => button("logo.png")!.click());
+    expect(container.querySelector('button[aria-label="Copy path"]')).not.toBeNull();
+    expect(button("Depot")?.disabled).toBe(true);
     await render("C:/Two");
     expect(button("logo.png")).toBeUndefined();
-    expect(container.textContent).not.toContain("art\\logo.png");
+    expect(container.querySelector('button[aria-label="Copy path"]')).toBeNull();
     await render("c:/ONE");
     expect(button("logo.png")).toBeDefined();
-    expect(container.textContent).toContain("art\\logo.png");
+    expect(container.querySelector('button[aria-label="Copy path"]')).not.toBeNull();
     exists = false;
     await refresh();
-    expect(container.textContent).not.toContain("art\\logo.png");
+    expect(container.querySelector('button[aria-label="Copy path"]')).toBeNull();
     exists = true;
     await refresh();
     await act(async () => button("logo.png")!.click());
     folder = "renamed";
     await refresh();
-    expect(container.textContent).not.toContain("art\\logo.png");
+    expect(container.querySelector('button[aria-label="Copy path"]')).toBeNull();
     folder = "art";
     await refresh();
     expect(button("logo.png")).toBeUndefined();
@@ -124,7 +132,7 @@ it("searches viewed paths before saving and after remount without a session", as
   };
   try {
     for (const key of ["session", "saved"]) {
-      await act(async () => root.render(<OfflineHistory key={key} root="/history" />));
+      await act(async () => root.render(<TooltipProvider><OfflineHistory key={key} root="/history" hidden={false} onTogglePreview={vi.fn()} onFile={vi.fn()} /></TooltipProvider>));
       await search("missing");
       expect(container.textContent).not.toContain("#17");
       await search("logo.png");
@@ -138,5 +146,48 @@ it("searches viewed paths before saving and after remount without a session", as
     await act(async () => root.unmount());
     Object.assign(api, { view: undefined, cachedChanges: undefined });
     localStorage.clear();
+  }
+});
+
+it("keeps cached file rows, selection and revisions but only lists current local paths", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  setLanguagePreference("en");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const treeKey = { root: "/sample", user: "alex", client: "demo", port: "example", stream: null, server: "", charset: "" };
+  const file = { depotPath: "//depot/demo/a.ts", localPath: "/sample/a.ts", status: "edit", action: "edit", detail: "", haveRev: 7, headRev: 9, shelved: false };
+  const change = { id: "23", description: "Fix logo", files: [file], shelved: false };
+  const offlineContext = {
+    treeKey, selectedChange: "23", selectedFile: file.depotPath, selectedShelved: false,
+    pending: new Map([["23", change]]), users: new Map([["23", "alex"]]), shelves: {},
+  };
+  Object.assign(api, { path: treeKey.root, offlineContext, view: "pending", cachedChanges: offlineSnapshot({ pending: [change], submitted: [] }) });
+  api.offlineList.mockResolvedValue([{ name: "a.ts", path: "a.ts", dir: false }, { name: "new.ts", path: "new.ts", dir: false }]);
+  function Fixture() {
+    useTreeCache("workspace")!.set(treeKey, { epoch: 1, entries: {
+      "": ["a.ts", "removed.ts"].map(name => ({
+        name, dir: false, path: "/sample/" + name, p4Status: "edit", ruleIgnored: false,
+        ...fileDecoration(file), suffix: <FileRevisionNumbers file={file} prefix="" />,
+      })),
+    } });
+    return <P4Offline />;
+  }
+  try {
+    await act(async () => root.render(<TooltipProvider><P4TreeCacheProvider><Fixture /></P4TreeCacheProvider></TooltipProvider>));
+    const text = container.textContent;
+    expect(text).toContain("a.ts7/9");
+    expect(text).toContain("new.ts");
+    expect(text).not.toContain("removed.ts");
+    expect(text).not.toContain("//depot");
+    const row = container.querySelector<HTMLButtonElement>('[role="listitem"] [aria-pressed="true"]')!;
+    expect(row.textContent).toBe("a.ts#7/9");
+    await act(async () => row.click());
+    expect(container.querySelector('button[aria-label="Copy path"]')?.textContent).toBe("a.ts");
+    expect([...container.querySelectorAll("button")].find(item => item.textContent === "Check out")?.disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(api, { path: "/work", offlineContext: undefined, cachedChanges: undefined, view: undefined });
+    vi.unstubAllGlobals();
   }
 });

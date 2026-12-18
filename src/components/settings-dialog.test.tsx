@@ -133,6 +133,39 @@ it("saves the Perforce file tree order without changing sidebar order", async ()
   }));
 });
 
+it("saves a custom Get Latest threshold and keeps it when confirmation is disabled", async () => {
+  actions.update.mockImplementation(async value => value);
+  prefs.p4ConfirmLargeSync = true;
+  try {
+    await render("perforce");
+    await act(async () => resolve(data()));
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="File threshold"]')!;
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "250");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.blur());
+    expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ p4SyncFileLimit: 250 }));
+    const toggle = input.parentElement!.querySelector<HTMLButtonElement>('[role="checkbox"]')!;
+    await act(async () => toggle.click());
+    expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ p4SyncFileLimit: 250, p4ConfirmLargeSync: false }));
+  } finally {
+    prefs.p4ConfirmLargeSync = false;
+  }
+});
+
+it("keeps automatic conflict resolution opt-in in Perforce settings", async () => {
+  actions.update.mockImplementation(async value => value);
+  await render("perforce");
+  await act(async () => resolve(data()));
+  const label = [...document.querySelectorAll("label")].find(item => item.textContent?.includes("Try auto-resolving conflicts"));
+  const toggle = label?.querySelector<HTMLButtonElement>('[role="checkbox"]');
+  expect(toggle?.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle!.click());
+  expect(actions.update).toHaveBeenLastCalledWith(expect.objectContaining({ p4AutoResolveAfterSync: true }));
+});
+
 it("saves the selected Perforce executable", async () => {
   const loaded = data();
   loaded.prefs = { ...prefs, extraGitPaths: ["/custom/git"], extraP4Paths: ["/custom/p4"] };

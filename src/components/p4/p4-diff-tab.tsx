@@ -3,6 +3,7 @@ import { createContext, useState, type ReactNode } from "react";
 import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useWorkspaceSelect } from "@/state/workspace-context";
+import { SyncSelectionHidden } from "@/state/p4-sync-selection";
 import { useTranslation } from "@/i18n";
 import type { FileDiff } from "@/types/diff";
 
@@ -23,7 +24,9 @@ export function DiffTabHost({ children, view }: { children: ReactNode; view: str
       </Button>
       <Button size="icon-xs" variant="ghost" aria-label={t("common.close")} onClick={() => setTab(undefined)}><XIcon /></Button>
     </div>}
-    <div inert={active} className={active ? "hidden" : "flex min-h-0 flex-1 flex-col"}>{children}</div>
+    <div inert={active} className={active ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+      <SyncSelectionHidden.Provider value={active}>{children}</SyncSelectionHidden.Provider>
+    </div>
     {active && <PreviewTab {...tab} />}
   </DiffTabContext.Provider>;
 }

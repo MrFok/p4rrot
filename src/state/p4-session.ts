@@ -20,6 +20,7 @@ export interface P4Session {
   connection: P4Connection;
   pending: P4Changelist[];
   pendingEnriching?: boolean;
+  disconnected?: boolean;
   pendingRefreshedAt?: number;
   pendingShelves?: Record<string, PendingShelf>;
   selectedChange: string;

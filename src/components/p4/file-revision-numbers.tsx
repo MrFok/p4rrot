@@ -5,7 +5,7 @@ import type { P4StatusFlags } from "@/types/p4";
 
 type RevisionFile = P4StatusFlags & { status?: string; rev?: string };
 
-export function FileRevisionNumbers({ file }: { file: RevisionFile }) {
+export function FileRevisionNumbers({ file, prefix = "#" }: { file: RevisionFile; prefix?: "" | "#" }) {
   const { t } = useTranslation();
   const { haveRev, headRev, rev } = file;
   const showPair = !file.shelved && Boolean(haveRev || headRev);
@@ -23,7 +23,7 @@ export function FileRevisionNumbers({ file }: { file: RevisionFile }) {
       file.status === "edit" ? "bg-status-edit/10 text-status-edit"
         : file.stale && showPair ? "bg-status-warning/10 text-status-warning" : "bg-foreground/10 text-foreground/80",
     )}>
-      #{showPair ? `${haveRev === 0 ? "–" : haveRev ?? "?"}/${headRev ?? "?"}` : rev}
+      {prefix}{showPair ? `${haveRev === 0 ? "–" : haveRev ?? "?"}/${headRev ?? "?"}` : rev}
     </Badge>
   );
 }

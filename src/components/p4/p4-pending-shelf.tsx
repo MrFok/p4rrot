@@ -8,13 +8,30 @@ import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { cn } from "@/lib/utils";
 import type { PendingShelf } from "@/state/p4-session";
 
-export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggle, onSubmit, onUnshelve, onDelete, onDeleteStream, onStream, children }: {
+export function ShelfToggle({ exists, count, open, onToggle, ...props }: {
+  exists: boolean;
+  count: number | null;
+  open: boolean;
+  onToggle?: () => void;
+} & React.ComponentProps<"button">) {
+  const { t } = useTranslation();
+  return (
+    <button {...props} disabled={!onToggle} type="button" className="flex h-7 w-full items-center gap-1.5 rounded-md pr-2 pl-7 text-left hover:bg-muted/70" onClick={onToggle} aria-expanded={open}>
+      <ChevronDownIcon className={cn("size-3.5 text-muted-foreground transition-transform", !open && "-rotate-90")} />
+      <span className={cn("text-xs font-medium", exists && "text-violet-700 dark:text-violet-300")}>{t("p4.shelved")}</span>
+      {count !== null ? <span className="tabular-nums text-xs text-muted-foreground">{count}</span> : null}
+    </button>
+  );
+}
+
+export function PendingShelfGroup({ id, exists, shelf, open, busy, load, canLoad = true, onToggle, onSubmit, onUnshelve, onDelete, onDeleteStream, onStream, children }: {
   id: string;
   exists: boolean;
   shelf?: PendingShelf;
   open: boolean;
   busy: boolean;
   load: (id: string, retry?: boolean) => Promise<void>;
+  canLoad?: boolean;
   onToggle: () => void;
   onSubmit?: () => void;
   onUnshelve: () => void;
@@ -25,18 +42,12 @@ export function PendingShelfGroup({ id, exists, shelf, open, busy, load, onToggl
 }) {
   const { t } = useTranslation();
   useEffect(() => {
-    if (open && exists && !shelf) void load(id);
-  }, [exists, id, load, open, shelf]);
+    if (open && exists && !shelf && canLoad) void load(id);
+  }, [canLoad, exists, id, load, open, shelf]);
   const detail = shelf?.status === "ready" ? shelf.detail : undefined;
   const stream = detail?.shelvedStream;
   const count = detail ? detail.files.length + (stream ? 1 : 0) : exists ? null : 0;
-  const header = (
-    <button type="button" className="flex h-7 w-full items-center gap-1.5 rounded-md pr-2 pl-7 text-left hover:bg-muted/70" onClick={onToggle} aria-expanded={open}>
-      <ChevronDownIcon className={cn("size-3.5 text-muted-foreground transition-transform", !open && "-rotate-90")} />
-      <span className={cn("text-xs font-medium", exists && "text-violet-700 dark:text-violet-300")}>{t("p4.shelved")}</span>
-      {count !== null ? <span className="tabular-nums text-xs text-muted-foreground">{count}</span> : null}
-    </button>
-  );
+  const header = <ShelfToggle exists={exists} count={count} open={open} onToggle={onToggle} />;
   return (
     <div>
       {exists ? <ContextMenu>

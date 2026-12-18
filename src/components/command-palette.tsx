@@ -14,6 +14,7 @@ import { fuzzyScore } from "@/lib/fuzzy";
 import { formatCombo, isComposingKey, isEditableTarget, matchesCombo, shortcutCombos, type KeyCombo, type ShortcutId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useP4 } from "@/state/p4-context";
+import { useSyncSelection } from "@/state/p4-sync-selection";
 
 interface Command {
   id: string;
@@ -45,6 +46,7 @@ export function CommandCenter() {
   const { prefs, recents, openPanel, setOpenPanel, setDiffOptions } = useWorkspacePick(["prefs","recents","openPanel","setOpenPanel","setDiffOptions"]);
   const { activeTabId, tabs } = workspace;
   const p4 = useP4();
+  const syncTargets = useSyncSelection(p4.connection);
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const perforceOpen = activeTab?.kind === "repo" && activeTab.vcs === "perforce";
 
@@ -60,6 +62,7 @@ export function CommandCenter() {
       if (next) workspace.setActiveTab(next.id);
     };
     if (perforceOpen && p4.offline) {
+      if (!p4.busy) list.push({ id: "go-online", label: t("p4.goOnline"), group: t("p4.workspace"), run: p4.reconnectAndReview });
       list.push(
         { id: "offline-edit", label: t("p4.checkOut"), group: t("p4.workspace"), shortcut: "checkout", run: () => requestWorkspaceAction("checkout") },
         { id: "offline-pending", label: t("p4.pending"), group: t("p4.workspace"), shortcut: "viewChanges", run: () => p4.setView("pending") },
@@ -79,7 +82,10 @@ export function CommandCenter() {
         ...(p4.view === "workspace" ? [{ id: "check-out", requiresPane: true, label: t("p4.checkOut"), group: t("p4.workspace"), shortcut: "checkout" as const, run: () => requestWorkspaceAction("checkout") }] : []),
         ...(p4.view === "workspace" || p4.view === "pending" ? [{ id: "diff", requiresPane: true, label: t("shortcutSettings.diff"), group: t("p4.workspace"), shortcut: "diff" as const, run: runDiff }] : []),
         ...(p4.view === "pending" ? [{ id: "submit-dialog", requiresPane: true, label: t("p4.submitChangelist"), group: t("p4.pending"), shortcut: "submitDialog" as const, run: () => requestWorkspaceAction("submit") }] : []),
-        { id: "sync", label: t("desktop.commandPalette.get_latest"), group: t("desktop.appSidebar.workspace"), shortcut: "fetch", run: () => void p4.sync() },
+        ...(syncTargets && !p4.busy && !p4.disconnected ? [{
+          id: "sync", requiresPane: true, label: t("desktop.commandPalette.get_latest"),
+          group: t("desktop.appSidebar.workspace"), shortcut: "fetch" as const, run: () => void p4.sync(syncTargets),
+        }] : []),
         { id: "integrate-paths", label:t("p4.integration.title"), group:t("desktop.appSidebar.workspace"), run:() => p4.openIntegration() },
         { id: "team-shelves", label: t("p4.shelves.title"), group: t("desktop.appSidebar.workspace"), shortcut: "viewStash", run: () => p4.setView("shelves") },
         ...(p4.connection?.stream ? [{ id: "switch-stream", label:t("p4.switchStream.title"), group:t("desktop.appSidebar.workspace"), run:() => p4.setWorkspaceOpen(true) }, { id: "stream-integration", shortcut: "streams" as const, label: t("p4.streams.title"), group: t("desktop.appSidebar.workspace"), run: () => p4.setStreamOpen(true) }] : []),
@@ -122,7 +128,7 @@ export function CommandCenter() {
       command.combos = shortcutCombos(bindings, command.shortcut);
     }
     return list;
-  }, [bindings, t, activeTabId, openWorkspace, openFolder, workspace, p4, perforceOpen, prefs, recents, runDiff, setDiffOptions, setOpenPanel, tabs]);
+  }, [bindings, t, activeTabId, openWorkspace, openFolder, workspace, p4, perforceOpen, prefs, recents, runDiff, setDiffOptions, setOpenPanel, syncTargets, tabs]);
 
   useLayoutEffect(() => {
     const palette = shortcutCombos(bindings, "palette");

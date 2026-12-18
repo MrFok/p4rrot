@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -199,6 +200,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                     onChange={(p4TreeOrder) => { void persistPrefs({ p4TreeOrder }); }}
                   />
                 </FieldGroup>
+                {loaded && <SyncSettings prefs={prefs} save={persistPrefs} />}
                 <FieldGroup title={t("p4.manual.externalSetting")} hint={t("p4.manual.externalHint")}>
                   <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-diff-tool" label={t("desktop.settingsDialog.diff_tool")} value={prefs.p4DiffTool} tools={guiTools} ready={guiToolsReady} onChange={(p4DiffTool) => { void persistPrefs({ p4DiffTool }); }} />
                   <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-merge-tool" label={t("desktop.settingsDialog.merge_tool")} value={prefs.p4MergeTool} tools={guiTools} ready={guiToolsReady} onChange={(p4MergeTool) => { void persistPrefs({ p4MergeTool }); }} />
@@ -389,6 +391,37 @@ function SupportGroup({
       )}
     </>
   );
+}
+
+function SyncSettings({ prefs, save }: { prefs: AppPrefs; save: (patch: Partial<AppPrefs>) => Promise<boolean> }) {
+  const { t } = useTranslation();
+  const [limit, setLimit] = useState(String(prefs.p4SyncFileLimit));
+  return <FieldGroup title={t("p4.getLatest")}>
+    <div className="flex items-center gap-3">
+      <label className="flex flex-1 items-center gap-2 text-sm">
+        <Checkbox checked={prefs.p4ConfirmLargeSync}
+          onCheckedChange={checked => void save({ p4ConfirmLargeSync: checked === true })} />
+        {t("p4.syncLimit.enable")}
+      </label>
+      <Input type="number" min={1} max={1_000_000_000} step={1} required className="w-32"
+        aria-label={t("p4.syncLimit.files")} disabled={!prefs.p4ConfirmLargeSync}
+        value={limit} onChange={event => setLimit(event.target.value)}
+        onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+        onBlur={async event => {
+          const input = event.currentTarget;
+          if (!input.validity.valid || !await save({ p4SyncFileLimit: input.valueAsNumber })) {
+            setLimit(String(prefs.p4SyncFileLimit));
+          }
+        }} />
+    </div>
+    <HoverTip label={t("p4.autoResolveAfterSyncHint")}>
+      <label className="flex items-center gap-2 text-sm">
+        <Checkbox checked={prefs.p4AutoResolveAfterSync}
+          onCheckedChange={checked => void save({ p4AutoResolveAfterSync: checked === true })} />
+        {t("p4.autoResolveAfterSync")}
+      </label>
+    </HoverTip>
+  </FieldGroup>;
 }
 
 const codeFonts = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Fira Code"];

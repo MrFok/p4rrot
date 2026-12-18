@@ -1,6 +1,7 @@
 import { forgetOfflineHistory, offlineSnapshot, rememberDetail, type OfflineChanges } from "@/lib/p4-offline-history";
 import { errorCode } from "@/lib/native-error";
 import { useActivityActions } from "./activity-context";
+import { SyncSelectionProvider, validSyncTargets } from "./p4-sync-selection";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { createStore, shallowEqual, type Store } from "./store";
 import { P4DialogContext, type P4Dialogs } from "./p4-dialogs";
@@ -18,10 +19,12 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
-import { abortableScan } from "@/lib/p4-workspace-scan";
+import { confirm } from "@tauri-apps/plugin-dialog";
+import { notificationScope, notifySync } from "@/lib/sync-notifications";
+import { abortableScan, offlineEditPending, watchOfflineEdits } from "@/lib/p4-workspace-scan";
 import type { P4IntegrationInitial, P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import { errorMessage, isCancelled } from "@/lib/git";
-import { depotBase, P4_LOGIN, p4Api } from "@/lib/p4";
+import { depotBase, formatSyncCounts, P4_LOGIN, p4Api } from "@/lib/p4";
 import { notifyP4Error, p4SyncNotice } from "@/lib/p4-output-notice";
 import { sameRepoPath } from "@/lib/format";
 import { useWorkspacePick } from "@/state/workspace-context";
@@ -51,6 +54,8 @@ import type {
   P4DirEntry,
   P4FileSearch,
   P4GetRevision,
+  P4SyncSummary,
+  P4AutoResolveSummary,
   P4IntegrateRequest,
   P4UndoRequest,
   P4OperationPreview,
@@ -80,6 +85,27 @@ class LoginCancelled extends Error {
   }
 }
 
+function publishSync(client: string, output: P4SyncSummary | string, resolved?: P4AutoResolveSummary | null) {
+  const notice = p4SyncNotice(output, resolved);
+  const includeCounts = typeof output !== "string" && output.updated + output.added + output.deleted > 0 &&
+    (notice.kind !== "success" || resolved);
+  notifySync(notice.kind, includeCounts ? `${formatSyncCounts(output)} · ${notice.message}` : notice.message, client);
+  toast[notice.kind](notice.message);
+}
+
+function lostConnection(caught: unknown) {
+  if (isCancelled(caught) || errorCode(caught) === "p4LoginRequired") return false;
+  return /^(?:connect to server failed\b|tcp (?:connect|receive|send) .*failed\b|connection (?:refused|reset by peer|timed out)\b|server disconnected\b)/im.test(errorMessage(caught));
+}
+
+function syncFailure(client: string, caught: unknown) {
+  if (isCancelled(caught) || caught instanceof LoginCancelled) {
+    notifySync("info", t("operations.cancelled", { value: t("p4.getLatest") }), client);
+  } else {
+    notifySync("error", p4DisplayError(errorMessage(caught)), client);
+  }
+}
+
 type Session = P4Session & {
   viewed?: OfflineChanges["submitted"];
   submittedError?: string | null;
@@ -90,9 +116,21 @@ interface P4ContextValue {
   submittedError: string | null;
   submittedDetailError: string | null;
   offline: boolean;
+  disconnected: boolean;
   workOffline: () => void;
   reconnectAndReview: () => void;
   cachedChanges: OfflineChanges | null;
+  offlineContext: {
+    treeKey: P4Connection;
+    diff: P4OpenedDiff | null;
+    client: string;
+    selectedChange: string;
+    selectedFile: string | null;
+    selectedShelved: boolean;
+    users: Map<string, string>;
+    pending: Map<string, P4Changelist>;
+    shelves: Record<string, PendingShelf>;
+  } | null;
   specs: P4SpecActions;
   streamSpecs: P4StreamSpecActions;
   openIntegration: (initial?: P4IntegrationInitial) => void;
@@ -164,7 +202,7 @@ interface P4ContextValue {
   resolveView: (path: string) => Promise<P4ResolveView | null>;
   resolveAccept: (path: string, mode: "yours" | "theirs" | "merge") => Promise<boolean>;
   revertUnchanged: (scope?: {changeId?:string; paths?:string[]}) => Promise<void>;
-  sync: (paths?: string[]) => Promise<void>;
+  sync: (paths: string[]) => Promise<void>;
   getRevision: (request: P4GetRevision, onActivity?: (id: string) => void) => Promise<string | null>;
   filesEpoch: number;
   reconcile: (scope?: string) => Promise<void>;
@@ -299,6 +337,24 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const cachedChanges = useMemo(() => offline && session?.tabId === workspaceId &&
     sameRepoPath(session.connection.root, workspaceRoot) ? offlineSnapshot(session, session.viewed) : null,
   [offline, session, workspaceId, workspaceRoot]);
+  const offlineContext = useMemo(() => {
+    if (!session || !cachedChanges) return null;
+    const users = new Map<string, string>();
+    for (const change of session.pending) {
+      users.set(change.id, change.user || session.connection.user);
+    }
+    for (const change of session.submitted.slice(0, cachedChanges.submitted.length)) {
+      users.set(change.id, change.user);
+    }
+    return {
+      treeKey: session.connection, client: session.connection.client, users,
+      diff: session.selectedFile && session.diffFor === fileKey(session.selectedChange, session.selectedFile, session.selectedShelved, ignoreWhitespace)
+        ? session.diff : null,
+      selectedChange: session.selectedChange, selectedFile: session.selectedFile, selectedShelved: session.selectedShelved,
+      pending: new Map(session.pending.map(change => [change.id, change])),
+      shelves: session.pendingShelves ?? {},
+    };
+  }, [session, cachedChanges, ignoreWhitespace]);
   const visibleSession = usableP4Session(session, activePerforceId, loading, error?.message ?? null);
   const submittedLoading = submittedBusy.has(`${activePerforceId}:list`) || submittedBusy.has(`${activePerforceId}:detail`);
   const [attempt, setAttempt] = useState(0);
@@ -316,7 +372,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
     nextToken(pendingTokens.current, workspaceId);
     nextToken(diffTokens.current, workspaceId);
     reviewAfterOpen.current.delete(workspaceId);
-    enterOffline(workspaceRoot, cache.current.get(workspaceId)?.connection);
+    const current = cache.current.get(workspaceId);
+    enterOffline(workspaceRoot, current?.connection);
+    if (current) {
+      const view = current.view === "shelves" ? "pending" : current.view;
+      setOfflineViews(previous => ({ ...previous, [workspaceId]: view }));
+    }
     sessionRef.current = null;
     setSession(cache.current.get(workspaceId) ?? null);
     setLoading(false);
@@ -324,11 +385,13 @@ export function P4Provider({ children }: { children: ReactNode }) {
     setOfflineMode({id: workspaceId, reconnecting: false});
   }, [workspaceId, workspaceRoot]);
 
+  const offlineWriting = useSyncExternalStore(watchOfflineEdits, () => offline && offlineEditPending(workspaceRoot));
   const reconnectAndReview = useCallback(() => {
+    if (!offline || activeTabRef.current.id !== workspaceId || offlineEditPending(workspaceRoot)) return;
     reviewAfterOpen.current.add(workspaceId);
     reconnect();
     setOfflineMode({id: workspaceId, reconnecting: true});
-  }, [workspaceId, reconnect]);
+  }, [offline, workspaceId, workspaceRoot, reconnect]);
 
   useEffect(() => {
     const open = new Set(tabs.filter((tab) => tab.kind === "repo" && tab.vcs === "perforce").map((tab) => tab.id));
@@ -443,6 +506,10 @@ export function P4Provider({ children }: { children: ReactNode }) {
         const latest = cache.current.get(current.tabId);
         if (!latest || !sameP4Connection(latest.connection, current.connection) ||
           fileKey(latest.selectedChange, latest.selectedFile, latest.selectedShelved, whitespaceRef.current) !== key) return;
+        if (lostConnection(caught)) {
+          updateSession(current.tabId, value => ({ ...value, disconnected: true, diff: null, diffFor: key }));
+          return;
+        }
         updateSession(current.tabId, (value) => ({ ...value, diff: quiet ? value.diff : null, diffFor: key }));
         if (!quiet) report(caught);
       });
@@ -474,6 +541,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       if (!enriching) nextToken(diffTokens.current, target.tabId);
       const next = updateSession(target.tabId, (current) => ({
         ...refreshPendingSession(current, pending, selectId, target.selectedChange, enriching),
+        disconnected: false,
         ...(partial ? { pendingShelves: current.pendingShelves } : {}),
         pendingRefreshedAt: enriching || partial ? current.pendingRefreshedAt : Date.now(),
       }));
@@ -497,6 +565,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
         (partial) => publish(partial, true),
       );
       publish(pending, false);
+    } catch (caught) {
+      if (pendingTokens.current.get(target.tabId) === token && lostConnection(caught)) {
+        updateSession(target.tabId, value => sameP4Connection(value.connection, target.connection)
+          ? { ...value, disconnected: true } : value);
+      }
+      throw caught;
     } finally {
       if (pendingInFlight.current.get(target.tabId) === token) pendingInFlight.current.delete(target.tabId);
       if (pendingTokens.current.get(target.tabId) === token && cache.current.get(target.tabId)?.pendingEnriching) {
@@ -513,7 +587,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     try {
       await reloadPending(current, undefined, quiet);
     } catch (caught) {
-      if (!quiet) report(caught);
+      if (!quiet && !lostConnection(caught)) report(caught);
     } finally {
       refreshing.current.delete(current.tabId);
       endActivity(id);
@@ -1346,23 +1420,40 @@ export function P4Provider({ children }: { children: ReactNode }) {
     void reloadPending(current, undefined, true).catch(() => {});
   }, [bumpFiles, reloadPending]);
 
-  const sync = useCallback(
-    async (paths: string[] = []) => {
+  const approveSync = useCallback(async (current: Session, paths: string[], request?: P4GetRevision) => {
+    const { connection, tabId } = current;
+    const stillActive = () => sessionRef.current?.tabId === tabId && sameP4Connection(sessionRef.current.connection, connection);
+    const label = t("p4.syncLimit.checking");
+    const count = await guard(connection, () => runActivity(label, connection.client,
+      id => p4Api.syncCount(connection, paths, id, request), true, tabId));
+    if (!stillActive()) return false;
+    if (!Number.isSafeInteger(count) || count < 0) throw new Error(t("p4.syncLimit.failed"));
+    if (count <= prefs.p4SyncFileLimit) return true;
+    const accepted = await confirm(t("p4.syncLimit.confirm", {
+      total: count.toLocaleString(), client: connection.client, limit: prefs.p4SyncFileLimit.toLocaleString(),
+    }), { title: t("p4.getLatest"), kind: "warning" });
+    if (!accepted) notifySync("info", t("operations.cancelled", { value: t("p4.getLatest") }), notificationScope(connection));
+    return accepted && stillActive();
+  }, [guard, runActivity, prefs.p4SyncFileLimit]);
+
+  const runSync = useCallback(
+    async (paths: string[]) => {
       const current = sessionRef.current;
       if (!current) return;
       const label = t("p4.gettingLatest");
       const release = lockMutation(current, label);
       if (!release) return;
       try {
+        if (prefs.p4ConfirmLargeSync && !await approveSync(current, paths)) return;
         const output = await guard(current.connection, () =>
           runActivity(label, current.connection.client, id =>
             p4Api.sync(current.connection, paths, id, prefs.p4AutoResolveAfterSync), true, current.tabId),
         );
-        const notice = p4SyncNotice(output.output, output.autoResolve);
-        toast[notice.kind](notice.message);
+        publishSync(notificationScope(current.connection), output.output, output.autoResolve);
         await refreshAfterMutation(current);
         bumpFiles();
       } catch (caught) {
+        syncFailure(notificationScope(current.connection), caught);
         if (isCancelled(caught)) {
           finishCancelledSync(current, t("p4.getLatest"), true);
           return;
@@ -1374,17 +1465,24 @@ export function P4Provider({ children }: { children: ReactNode }) {
         release();
       }
     },
-    [lockMutation, runActivity, bumpFiles, finishCancelledSync, guard, reloadPending, refreshAfterMutation, report, prefs.p4AutoResolveAfterSync],
+    [lockMutation, runActivity, bumpFiles, finishCancelledSync, guard, reloadPending, refreshAfterMutation, report, prefs.p4AutoResolveAfterSync, prefs.p4ConfirmLargeSync, approveSync],
   );
+
+  const sync = useCallback(async (paths: string[]) => {
+    if (!validSyncTargets(paths)) return;
+    await runSync(paths);
+  }, [runSync]);
 
   const getRevision = useCallback(
     async (request: P4GetRevision, onActivity?: (id: string) => void) => {
       const current = sessionRef.current;
       if (!current) return null;
       const label = request.preview ? t("p4.previewingRevision") : t("p4.gettingRevision");
+      const latest = !request.preview && request.mode === "latest";
       const release = lockMutation(current, label);
       if (!release) return null;
       try {
+        if (latest && prefs.p4ConfirmLargeSync && !await approveSync(current, [], request)) return null;
         const output = await guard(current.connection, () =>
           runActivity(label, current.connection.client, id => {
             onActivity?.(id);
@@ -1392,13 +1490,17 @@ export function P4Provider({ children }: { children: ReactNode }) {
           }, true, current.tabId),
         );
         if (!request.preview) {
-          const notice = p4SyncNotice(output);
-          toast[notice.kind](notice.message);
+          if (latest) publishSync(notificationScope(current.connection), output);
+          else {
+            const notice = p4SyncNotice(output);
+            toast[notice.kind](notice.message);
+          }
           await refreshAfterMutation(current);
           bumpFiles();
         }
         return typeof output === "string" ? output : output.failed ? null : "";
       } catch (caught) {
+        if (latest) syncFailure(notificationScope(current.connection), caught);
         if (isCancelled(caught)) {
           finishCancelledSync(current, t(request.preview ? "p4.preview" : "p4.getRevision"), !request.preview);
           return null;
@@ -1413,7 +1515,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
         release();
       }
     },
-    [lockMutation, runActivity, bumpFiles, finishCancelledSync, guard, reloadPending, refreshAfterMutation, report],
+    [lockMutation, runActivity, bumpFiles, finishCancelledSync, guard, reloadPending, refreshAfterMutation, report, prefs.p4ConfirmLargeSync, approveSync],
   );
 
   const reconcile = useCallback(async (scope?: string) => {
@@ -1857,7 +1959,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
       pendingShelves: visibleSession?.pendingShelves ?? {},
       loadPendingShelf,
       loading,
-      busy: mutationLabels.has(activePerforceId) || Boolean(visibleSession?.pendingEnriching),
+      busy: offlineWriting || mutationLabels.has(activePerforceId) || Boolean(visibleSession?.pendingEnriching),
       busyLabel: mutationLabels.get(activePerforceId)?.label ?? (visibleSession?.pendingEnriching ? t("p4.refreshingWorkspace") : ""),
       busyKind: mutationLabels.get(activePerforceId)?.kind ?? null,
       error: error?.code === "p4Missing" ? t("desktop.dependencies.p4Missing", { lng: language }) : error ? p4DisplayError(error, language) : null,
@@ -1944,9 +2046,11 @@ export function P4Provider({ children }: { children: ReactNode }) {
       searchSubmitted,
       reconnect,
       offline,
+      disconnected: !!visibleSession?.disconnected || (!!error && lostConnection(error)),
       workOffline,
       reconnectAndReview,
       cachedChanges,
+      offlineContext,
       connectionOpen,
       setConnectionOpen,
       saveConnection,
@@ -2017,10 +2121,12 @@ export function P4Provider({ children }: { children: ReactNode }) {
       applyReconcile,
       reconnect,
       offline,
+      offlineWriting,
       offlineView,
       workOffline,
       reconnectAndReview,
       cachedChanges,
+      offlineContext,
       refresh,
       connectionOpen,
       saveConnection,
@@ -2076,14 +2182,14 @@ export function P4Provider({ children }: { children: ReactNode }) {
         if (!current || current.tabId !== switchOutcome.tabId || !sameP4Connection(current.connection, switchOutcome.connection)) return;
         setSwitchOutcome(null);
         setView("pending");
-        void sync();
+        void runSync([]);
       },
     } : null,
     login,
-  }), [activePerforceId, connection, integrationInitial, loading, login, mutationLabels, scanTarget, setStreamOpen, setView, streamInitial, streamOpen, switchOutcome, switchTarget, sync]);
+  }), [activePerforceId, connection, integrationInitial, loading, login, mutationLabels, runSync, scanTarget, setStreamOpen, setView, streamInitial, streamOpen, switchOutcome, switchTarget]);
 
   return <P4StateProvider value={value}>
-    <P4DialogContext.Provider value={dialogs}>{children}</P4DialogContext.Provider>
+    <P4DialogContext.Provider value={dialogs}><SyncSelectionProvider>{children}</SyncSelectionProvider></P4DialogContext.Provider>
   </P4StateProvider>;
 }
 

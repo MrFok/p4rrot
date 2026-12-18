@@ -54,7 +54,7 @@ export function PendingFiles({
   selectedShelved,
   className,
   onSelect,
-  onDiff,
+  onOpen,
   onPointerDown,
   onContextMenu,
   menu,
@@ -67,8 +67,8 @@ export function PendingFiles({
   selectedShelved: boolean;
   className: string;
   onSelect: (event: MouseEvent, path: string) => void;
-  onDiff?: (file: PendingDragFile) => void;
-  onPointerDown: (event: ReactPointerEvent, file: PendingDragFile) => void;
+  onOpen?: (file: PendingDragFile) => void;
+  onPointerDown?: (event: ReactPointerEvent, file: PendingDragFile) => void;
   onContextMenu?: (file: PendingDragFile) => void;
   menu?: (entry: PendingFile, file: PendingDragFile) => ReactNode;
 }) {
@@ -102,8 +102,8 @@ export function PendingFiles({
           active && "p4-selected-row",
         )}
         onClick={(event) => onSelect(event, file.depotPath)}
-        onDoubleClick={() => onDiff?.(drag)}
-        onPointerDown={(event) => onPointerDown(event, drag)}
+        onDoubleClick={() => onOpen?.(drag)}
+        onPointerDown={(event) => onPointerDown?.(event, drag)}
         onContextMenu={() => onContextMenu?.(drag)}
       >
         {icon}

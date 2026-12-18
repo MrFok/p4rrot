@@ -1,10 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { findChangelist } from "./p4-navigation";
-import { pendingGroups } from "./change-groups";
+import { filterPendingChanges } from "./p4-pending-filter";
 import type { P4Changelist } from "@/types/p4";
 
 const change: P4Changelist = {
-  id: "123", description: "AB-42 Fix settings", status: "pending", time: 0, client: "", user: "", shelved: false,
+  id: "123", description: "AB-42 Fix settings", status: "pending", time: 0, client: "", user: "sam", shelved: false,
   files: [{ depotPath: "//depot/app.ts", localPath: "/work/app.ts", action: "edit", rev: "1", shelved: false, binary: false, status: "", detail: "" }],
 };
 
@@ -27,14 +27,21 @@ it("rejects invalid numbers locally and handles missing and failed lookups", asy
   expect(await findChangelist("12", [], lookup.mockRejectedValueOnce(new Error()))).toBe("lookupFailed");
 });
 
-it.each([true, false])("filters pending locally with grouping %s", grouped => {
+it("filters pending rows locally in workspace order, including loaded shelves", () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error());
   try {
-    const changes = [change, { ...change, id: "1234", description: "Other", files: [] }];
-    for (const term of ["ab-42", "#123", "settings", "//depot/app", "/work/app"]) {
-      expect(pendingGroups(changes, term, grouped)).toEqual([{ key: grouped ? "AB-42" : null, changes: [change] }]);
+    const other = { ...change, id: "1234", user: "lee", description: "Other", files: [], shelved: true };
+    const changes = [other, change];
+    for (const term of ["ab-42", "#123", " SAM ", "settings", "//depot/app", "/work/app"]) {
+      expect(filterPendingChanges(changes, term)).toEqual([change]);
     }
-    expect(pendingGroups(changes, "missing", grouped)).toEqual([]);
+    expect(filterPendingChanges(changes, "123")).toEqual(changes);
+    expect(filterPendingChanges(changes, "missing")).toEqual([]);
+    const unnamed = { ...change, user: "" };
+    const local = { ...unnamed, id: "default" };
+    expect(filterPendingChanges([unnamed, local], "lee", undefined, "lee")).toEqual([local]);
+    const shelf = { ...change.files[0], depotPath: "//depot/saved.ts", shelved: true };
+    expect(filterPendingChanges(changes, "saved.ts", id => id === other.id ? [shelf] : [])).toEqual([other]);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();

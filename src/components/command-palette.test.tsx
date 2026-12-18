@@ -7,11 +7,14 @@ import { onWorkspaceAction } from "@/lib/p4-navigation";
 import { CommandCenter } from "./command-palette";
 import { DiffTabContext, DiffTabHost } from "./p4/p4-diff-tab";
 import { useDiffShortcut } from "./p4/use-diff-shortcut";
+import { SyncSelectionProvider, useSyncTargets } from "@/state/p4-sync-selection";
 
 const refresh = vi.fn();
+const sync = vi.fn();
+const connection = { root: "/repo", client: "sample", user: "alex", port: "example.test:1666", server: "", stream: null, charset: "" };
 const setOpenPanel = vi.fn();
 const state = { view: "pending", openPanel: "" };
-vi.mock("@/state/p4-context", () => ({ useP4: () => ({ refresh, view: state.view, connection: {} }) }));
+vi.mock("@/state/p4-context", () => ({ useP4: () => ({ refresh, sync, view: state.view, connection }) }));
 vi.mock("./p4/p4-read-only-diff", () => ({ ReadOnlyDiff: () => <div>Snapshot</div> }));
 vi.mock("@/state/use-perforce-navigation", () => ({ usePerforceNavigation: () => ({}) }));
 vi.mock("@/state/use-workspace-actions", () => ({
@@ -177,6 +180,35 @@ it.each(["workspace", "pending"])("suspends hidden %s commands only while a pinn
     state.view = "pending";
     state.openPanel = "";
     HTMLElement.prototype.scrollIntoView = scroll;
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("routes the Get Latest shortcut only to a mounted selection", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const paths = ["//depot/selected/..."];
+  function Folder() {
+    useSyncTargets(connection, paths);
+    return null;
+  }
+  const render = (selected: boolean) => act(async () => root.render(<SyncSelectionProvider>
+    {selected && <Folder />}<CommandCenter />
+  </SyncSelectionProvider>));
+  const press = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", ctrlKey: true, shiftKey: true, cancelable: true }));
+  try {
+    await render(false);
+    press();
+    expect(sync).not.toHaveBeenCalled();
+    await render(true);
+    press();
+    expect(sync).toHaveBeenCalledExactlyOnceWith(paths);
+    await render(false);
+    press();
+    expect(sync).toHaveBeenCalledOnce();
+  } finally {
     await act(async () => root.unmount());
     host.remove();
   }
