@@ -1,13 +1,13 @@
 import type { GitFileKind } from "@/types/git";
 import { t, useTranslation } from "@/i18n";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { FileBoxIcon, FolderGit2Icon, ChevronRightIcon, FileIcon, FolderIcon, FolderOpenIcon, LoaderCircleIcon, SearchIcon } from "lucide-react";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { HoverTip } from "@/components/ui/tooltip";
 import { nestSearchNodes, type SearchNode } from "@/lib/file-search";
-import { fileTreeRows } from "@/lib/file-tree-rows";
+import { fileTreeRows, type FileTreeRow } from "@/lib/file-tree-rows";
 import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +15,7 @@ export interface FileTreeEntry {
   kind?: GitFileKind;
   path: string;
   name: string;
+  nameClassName?: string;
   dir: boolean;
   ignored?: boolean;
   icon?: ReactNode;
@@ -22,7 +23,15 @@ export interface FileTreeEntry {
   suffix?: ReactNode;
 }
 
+export interface FileTreeSelection {
+  paths: ReadonlySet<string>;
+  onClick: (path: string, event: React.MouseEvent, rows: readonly FileTreeRow<FileTreeEntry>[]) => void;
+  onDoubleClick: (path: string) => void;
+}
+
 interface FileTreeProps {
+  fileSelection?: FileTreeSelection;
+  selectedClassName?: string;
   dir: string;
   depth: number;
   entries: Record<string, FileTreeEntry[]>;
@@ -92,6 +101,7 @@ export function VirtualFileTree(props: FileTreeProps) {
           <TreeRow
             key={entry.path}
             {...props}
+            rows={rows}
             item={entry}
             depth={rowDepth}
             expanded={entry.dir && open.has(entry.path)}
@@ -103,31 +113,41 @@ export function VirtualFileTree(props: FileTreeProps) {
 }
 
 function TreeRow({
-  item, depth, expanded, selected, onToggle, onOpenFile, onOpenDirectory, trailing, menu, loading,
-}: Pick<FileTreeProps, "depth" | "selected" | "onToggle" | "onOpenFile" | "onOpenDirectory" | "trailing" | "menu" | "loading"> & {
+  item, depth, expanded, selected, selectedClassName = "bg-muted", onToggle, onOpenFile, onOpenDirectory, trailing, menu, loading, fileSelection, rows,
+}: Pick<FileTreeProps, "depth" | "selected" | "selectedClassName" | "onToggle" | "onOpenFile" | "onOpenDirectory" | "trailing" | "menu" | "loading"> & {
   item: FileTreeEntry;
+  fileSelection?: FileTreeSelection;
+  rows?: FileTreeRow<FileTreeEntry>[];
   expanded: boolean;
 }) {
   useTranslation();
   const busy = loading?.has(item.path) ?? false;
   const selectableDirectory = item.dir && !!onOpenDirectory;
+  const pressed = !item.dir && fileSelection ? fileSelection.paths.has(item.path) : undefined;
   const kind = item.kind === "submodule" ? t("git-files.submodule") : item.kind === "lfs" ? t("git.lfs.title") : "";
   const tip = item.iconTitle || [item.name, kind, item.ignored ? t("git-files.ignored") : ""].filter(Boolean).join(" · ");
   const row = (
     <button
       type="button"
       data-tree-path={item.path}
+      aria-current={selected === item.path || undefined}
+      aria-pressed={pressed}
       aria-expanded={item.dir ? expanded : undefined}
       aria-busy={busy || undefined}
       className={cn(
         "flex h-7 w-full items-center pr-2 text-left text-xs hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-        selected === item.path && "bg-muted",
+        (pressed ?? selected === item.path) && (item.dir ? "bg-muted" : selectedClassName),
         item.ignored && "text-muted-foreground",
         selectableDirectory && "select-none",
       )}
       style={{ paddingLeft: 8 + depth * 12 }}
-      onClick={() => (item.dir ? (onOpenDirectory ?? onToggle)(item.path) : onOpenFile(item.path))}
-      onDoubleClick={selectableDirectory ? () => onToggle(item.path) : undefined}
+      onClick={event => {
+        if (item.dir) (onOpenDirectory ?? onToggle)(item.path);
+        else if (fileSelection && rows) fileSelection.onClick(item.path, event, rows);
+        else onOpenFile(item.path);
+      }}
+      onDoubleClick={selectableDirectory ? () => onToggle(item.path)
+        : !item.dir && fileSelection ? () => fileSelection.onDoubleClick(item.path) : undefined}
       onContextMenu={() => {
         if (!item.dir) onOpenFile(item.path);
         else onOpenDirectory?.(item.path);
@@ -153,10 +173,10 @@ function TreeRow({
           ) : (
             <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
           )}
-          <span className="min-w-0 truncate font-mono">{item.name}</span>
+          <span className={cn("min-w-0 truncate", item.nameClassName)}>{item.name}</span>
+          {item.suffix}
         </span>
       </HoverTip>
-      {item.suffix}
       {trailing ? <span className="ml-auto pl-2">{trailing(item)}</span> : null}
     </button>
   );
@@ -183,12 +203,14 @@ export function FileTreeFilter({
   onQuery,
   leading,
   placeholder,
+  inputProps,
 }: {
   title: string;
   query: string;
   onQuery: (value: string) => void;
   leading?: ReactNode;
   placeholder?: string;
+  inputProps?: Pick<ComponentProps<"input">, "ref" | "onKeyDown" | "title" | "aria-description" | "aria-invalid" | "aria-busy">;
 }) {
   useTranslation();
   return (
@@ -197,10 +219,12 @@ export function FileTreeFilter({
       <div className="relative min-w-0 flex-[1_1_116px]">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
+          {...inputProps}
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Escape") {
+            inputProps?.onKeyDown?.(event);
+            if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
               event.preventDefault();
               onQuery("");
             }
@@ -245,9 +269,11 @@ function buildFilteredTree(
 }
 
 export function FilteredFileTree({
+  fileSelection,
   nodes,
   toPath,
   selected,
+  selectedClassName,
   onOpenFile,
   onOpenDirectory,
   onLoadDir,
@@ -256,8 +282,10 @@ export function FilteredFileTree({
   depth = 0,
 }: {
   nodes: SearchNode[];
+  fileSelection?: FileTreeSelection;
   toPath: (relative: string) => string;
   selected: string | null;
+  selectedClassName?: string;
   onOpenFile: (path: string) => void;
   onOpenDirectory?: (path: string) => void;
   onLoadDir?: (path: string) => Promise<FileTreeEntry[] | null>;
@@ -313,11 +341,13 @@ export function FilteredFileTree({
 
   return (
     <VirtualFileTree
+      fileSelection={fileSelection}
       dir={toPath("")}
       depth={depth}
       entries={entries}
       open={open}
       selected={selected}
+      selectedClassName={selectedClassName}
       onToggle={(path) => void toggle(path)}
       onOpenFile={onOpenFile}
       onOpenDirectory={onOpenDirectory}

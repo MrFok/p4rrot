@@ -1,10 +1,10 @@
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { t, useTranslation } from "@/i18n";
-import { ChangelistJump } from "./p4-changelist-jump";
 import type { JumpTarget } from "@/lib/p4-navigation";
 import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import { WorkspaceSkeleton } from "@/components/skeletons";
 import { P4Offline } from "./p4-offline";
+import { DiffTabHost } from "./p4-diff-tab";
 import { Button } from "@/components/ui/button";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useP4Pick } from "@/state/p4-context";
@@ -49,26 +49,27 @@ export function P4Workspace() {
 
   return (
     <div key={session.key} className="flex h-full min-h-0 flex-col">
-      <ChangelistJump onJump={setJump} />
-      <Suspense fallback={<WorkspaceSkeleton />}>
-        <P4Files>
-          {view === "workspace" ? null : <P4ViewBoundary key={view}>
-            {view === "shelves" ? <P4Shelves /> : view === "submitted" ? <P4Submitted jump={jump?.view === "submitted" ? jump.change : undefined} onJumpHandled={() => setJump(null)} /> : (
-              <ResizablePanelGroup orientation="vertical">
-                <ResizablePanel id="pending-pane" minSize="200px">
-                  <P4Pending jump={jump?.view === "pending" ? jump.change : undefined} onJumpHandled={() => setJump(null)} showHistory={showHistory} onToggleHistory={() => setShowHistory(!showHistory)} />
-                </ResizablePanel>
-                {showHistory && <>
-                  <ResizableHandle withHandle />
-                  <ResizablePanel id="history-pane" defaultSize="45%" minSize="200px">
-                    <Suspense fallback={<WorkspaceSkeleton />}><P4Submitted /></Suspense>
+      <DiffTabHost view={view}>
+        <Suspense fallback={<WorkspaceSkeleton />}>
+          <P4Files onJump={setJump}>
+            {view === "workspace" ? null : <P4ViewBoundary key={view}>
+              {view === "shelves" ? <P4Shelves /> : view === "submitted" ? <P4Submitted jump={jump?.view === "submitted" ? jump.change : undefined} onJumpHandled={() => setJump(null)} /> : (
+                <ResizablePanelGroup orientation="vertical">
+                  <ResizablePanel id="pending-pane" minSize="200px">
+                    <P4Pending jump={jump?.view === "pending" ? jump.change : undefined} onJumpHandled={() => setJump(null)} showHistory={showHistory} onToggleHistory={() => setShowHistory(!showHistory)} />
                   </ResizablePanel>
-                </>}
-              </ResizablePanelGroup>
-            )}
-          </P4ViewBoundary>}
-        </P4Files>
-      </Suspense>
+                  {showHistory && <>
+                    <ResizableHandle withHandle />
+                    <ResizablePanel id="history-pane" defaultSize="45%" minSize="200px">
+                      <Suspense fallback={<WorkspaceSkeleton />}><P4Submitted /></Suspense>
+                    </ResizablePanel>
+                  </>}
+                </ResizablePanelGroup>
+              )}
+            </P4ViewBoundary>}
+          </P4Files>
+        </Suspense>
+      </DiffTabHost>
     </div>
   );
 }

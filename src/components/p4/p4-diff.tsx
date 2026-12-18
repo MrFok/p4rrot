@@ -1,7 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { DiffToolbar } from "@/components/diff-toolbar";
-import { PathLabel } from "@/components/path-label";
-import { useMemo, useState } from "react";
+import { DiffLabels, diffLabels } from "./p4-diff-labels";
+import { openPinnedDiffWindow } from "@/lib/p4-file-window";
+import { toast } from "sonner";
+import { DiffTabContext } from "./p4-diff-tab";
+import { useContext, useMemo } from "react";
 import { useP4Pick } from "@/state/p4-context";
 import type { TextPair, DiffToolSource } from "@/lib/diff-tools";
 import { useTranslation } from "@/i18n";
@@ -20,11 +23,13 @@ import { p4DisplayError } from "@/lib/p4-operation-preview";
 
 export function P4Diff({
   diff: preview,
-  loading: originalLoading,
+  loading,
   error: readError,
   onRetry,
   empty,
-  captions,
+  captions: explicitCaptions,
+  changeId,
+  revisionAction,
   onNextFile,
   onPrevFile,
   chrome = true,
@@ -39,11 +44,14 @@ export function P4Diff({
   onNextFile?: () => void;
   onPrevFile?: () => void;
   captions?: [string, string];
+  changeId?: string;
+  revisionAction?: string;
   chrome?: boolean;
   fileSource?: P4FileSource;
   textSource?: TextPair;
 }) {
   const { t } = useTranslation();
+  const openTab = useContext(DiffTabContext);
   const originalDiff = preview && "unavailable" in preview ? null : preview;
   const prefs = useWorkspaceSelect(state => state.prefs);
   const { connection } = useP4Pick(["connection"]);
@@ -62,12 +70,11 @@ export function P4Diff({
       return { diff: originalDiff, error: p4DisplayError(caught) };
     }
   }, [prefs.diffIgnoreWhitespace, originalDiff, path, before, after]);
-  const loading = originalLoading;
+  const captions = explicitCaptions ?? (fileSource && originalDiff ? diffLabels(fileSource, originalDiff, changeId, revisionAction) : undefined);
 
-  const [compact, setCompact] = useState(false);
-  const [comparisonSplit, setComparisonSplit] = useState(true);
+  const compact = prefs.diffCompact;
   const compare = fileSource?.kind === "compare";
-  const sideBySide = compare ? comparisonSplit : prefs.diffSplit;
+  const sideBySide = !compact && prefs.diffSplit;
   const image = Boolean(fileSource && diff && isImagePath(diff.path));
   const previewPath = fileSource?.kind === "opened" || fileSource?.kind === "shelf" ? fileSource.path : diff?.path;
   const frame = chrome ? "absolute inset-0" : "min-h-0 flex-1";
@@ -79,7 +86,7 @@ export function P4Diff({
       </div>
     );
   }
-  if (loading && !diff) {
+  if (loading) {
     return (
       <div className={chrome ? "absolute inset-0" : "relative min-h-0 flex-1"}>
         <DiffSkeleton fill />
@@ -93,31 +100,32 @@ export function P4Diff({
       </div>
     );
   }
+  const hasChanges = !diff.binary && diff.lines.some(isChange);
   return (
-    <DiffSearchScope lines={diff.lines.map(line => line.kind === "hunk" ? "" : line.content.replace(/\r/g, ""))} enabled={!loading && !error && !diff.binary && !image} className={frame}>
-      {chrome ? (
-        <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b px-3">
-          {previewPath ? <PreviewPath path={previewPath} /> : <span className="text-sm">{t("p4.diff")}</span>}
-          <DiffToolbar compact={compact} onCompact={setCompact} allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} line={diff.lines.find(line => line.newLineno)?.newLineno ?? null} split={sideBySide} />
-        </div>
-      ) : <div className="flex h-8 shrink-0 items-center justify-end border-b px-2"><DiffToolbar compact={compact} onCompact={setCompact} allowExternalDiff={!compare} onSplit={compare ? setComparisonSplit : undefined} textual={!diff.binary && !image} source={source} split={sideBySide} /></div>}
+    <DiffSearchScope lines={diff.lines.map(line => line.kind === "hunk" ? "" : line.content.replace(/\r/g, ""))} enabled={!error && !diff.binary && !image} className={frame}>
+      <div className={cn("flex shrink-0 items-center border-b", chrome ? "h-10 justify-between gap-3 px-3" : "h-8 justify-end px-2")}>
+        {chrome && (previewPath ? <PreviewPath path={previewPath} /> : <span className="text-sm">{t("p4.diff")}</span>)}
+        <DiffToolbar
+          expand={!image && !diff.binary && !error ? () => {
+            void openPinnedDiffWindow({ connection, diff, captions, prefs }).catch(() => toast.error(t("p4.viewFailed")));
+          } : undefined}
+          pin={openTab && !compare && !image && !diff.binary && !error ? () => openTab({ diff, captions }) : undefined}
+          fingerprint={diff.previewFingerprint}
+          compact={compact} allowExternalDiff={!compare && !error} textual={!diff.binary && !image} source={source}
+          line={chrome ? diff.lines.find(line => line.newLineno)?.newLineno : null} />
+      </div>
       <DiffSearchBar />
-      {captions && !compact && sideBySide && !diff.binary && !image ? (
-        <div className="grid shrink-0 grid-cols-2 border-b text-xs text-muted-foreground">
-          <PathLabel path={captions[0]} className="px-3 py-1.5 font-sans" />
-          <PathLabel path={captions[1]} className="border-l px-3 py-1.5 font-sans" />
-        </div>
-      ) : null}
-      {error ? <p role="alert" className="p-3 text-sm text-destructive">{error}</p> : loading ? <div className="relative min-h-0 flex-1"><DiffSkeleton fill /></div> : fileSource && image ? <P4ImageDiff source={fileSource} refreshIdentity={diff} captions={captions} /> : diff.binary ? (
+      {captions && !error && !image && !(compact && hasChanges) && <DiffLabels pair={captions} split={sideBySide} />}
+      {error ? <p role="alert" className="p-3 text-sm text-destructive">{error}</p> : fileSource && image ? <P4ImageDiff source={fileSource} refreshIdentity={diff} captions={captions} /> : diff.binary ? (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">{t("p4.binaryFile")}</div>
-      ) : !diff.truncated && !diff.lines.some(isChange) ? (
+      ) : !diff.truncated && !hasChanges ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
           {t("p4.noTextDifferences")}
         </div>
       ) : (
         <DiffCode key={diff.path} diff={diff} split={sideBySide} compact={compact} leftLabel={captions?.[0]} rightLabel={captions?.[1]} onNextFile={onNextFile} onPrevFile={onPrevFile} />
       )}
-      {diff.truncated && (image || diff.binary || error || loading) ? (
+      {diff.truncated && (image || diff.binary || error) ? (
         <div role="alert" className="shrink-0 border-t px-3 py-1.5 text-xs text-destructive">{t("diffReview.incomplete")}</div>
       ) : null}
     </DiffSearchScope>

@@ -4,16 +4,46 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { p4ComparisonDiff } from "@/lib/p4-comparison";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { diffLabels } from "./p4-diff-labels";
 import { P4Diff } from "./p4-diff";
 import { setLanguagePreference, t } from "@/i18n";
 
 vi.mock("./p4-image-diff", () => ({ P4ImageDiff: () => <div>Image comparison</div> }));
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => ({ connection: null }) }));
-vi.mock("@/state/workspace-context", () => ({
-  useWorkspacePick: () => ({ prefs: { diffSplit: false, diffIgnoreWhitespace: true } }),
-  useWorkspaceSelect: (select: (state: object) => unknown) =>
-    select({ prefs: { diffSplit: false, diffIgnoreWhitespace: true } }),
+const workspace = vi.hoisted(() => ({
+  prefs: { diffSplit: false, diffCompact: false, diffIgnoreWhitespace: true },
+  setDiffOptions: vi.fn(),
 }));
+vi.mock("@/state/workspace-context", () => ({
+  useWorkspacePick: () => workspace,
+  useWorkspaceSelect: (select: (state: typeof workspace) => unknown) => select(workspace),
+}));
+
+it("distinguishes synced, shelved, and submitted versions without inventing a workspace revision", () => {
+  setLanguagePreference("en");
+  const path = "//depot/a";
+  const diff = { ...p4ComparisonDiff({ kind: "text", path, before: "one", after: "two" }), baseRevision: 19 };
+  expect(diffLabels({ kind: "opened", path }, diff, "52")).toEqual(["Synced #19", "Workspace file · CL 52"]);
+  expect(diffLabels({ kind: "shelf", path, changeId: "52" }, diff)).toEqual(["Shelf base #19", "Shelf CL 52"]);
+  expect(diffLabels({ kind: "revision", path, revision: "22" }, diff, "50")).toEqual(["#21", "#22 · CL 50"]);
+  expect(diffLabels({ kind: "revision", path, revision: "1" }, diff)).toEqual(["No prior file", "#1"]);
+});
+
+it("hides the previous file actions while a new selection loads", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  try {
+    const diff = p4ComparisonDiff({ kind: "text", path: "old.txt", before: "a", after: "b" });
+    await act(async () => root.render(<TooltipProvider>
+      <P4Diff loading empty="None" diff={diff} fileSource={{ kind: "opened", path: "new.txt" }} />
+    </TooltipProvider>));
+    expect(node.querySelector("button")).toBeNull();
+    expect(node.textContent).not.toContain("old.txt");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("offers retry instead of an empty diff after a read failure", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -85,17 +115,21 @@ it("distinguishes identical, truncated, image and binary previews", async () => 
       diff={{ path, binary, oldPath: null, truncated, lines: [] }} /></TooltipProvider>));
   }
   try {
+    workspace.prefs.diffCompact = true;
     await render("file.txt", false);
     expect(node.textContent).toContain(t("p4.noTextDifferences"));
+    expect(node.textContent).toContain(t("p4.workspaceFile"));
     expect(node.querySelector('[aria-label="Compact"]')).not.toBeNull();
     await render("file.bin", true);
     expect(node.textContent).toContain(t("p4.binaryFile"));
+    expect(node.textContent).toContain(t("p4.workspaceFile"));
     expect(node.querySelector('[aria-label="Compact"]')).toBeNull();
     await render("file.png", true, true);
     expect(node.textContent).toContain("Image comparison");
     expect(node.querySelector('[role="alert"]')?.textContent).toContain("incomplete");
     expect(node.querySelector('[aria-label="Compact"]')).toBeNull();
   } finally {
+    workspace.prefs.diffCompact = false;
     await act(async () => root.unmount());
   }
 });
@@ -112,9 +146,13 @@ it("keeps revision captions and reveals only available context between distant p
   lines[2900] = "second edit";
   const diff = p4ComparisonDiff({ kind: "text", path: "file.txt", before, after: lines.join("\n") });
   try {
-    await act(async () => root.render(<TooltipProvider><P4Diff loading={false} empty="None" diff={diff} captions={["#2", "#8"]} /></TooltipProvider>));
+    const render = () => act(async () => root.render(<TooltipProvider><P4Diff loading={false} empty="None" diff={diff} captions={["#2", "#8"]} /></TooltipProvider>));
+    await render();
     node.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!.scrollTo = vi.fn();
     await act(async () => node.querySelector<HTMLButtonElement>('[aria-label="Compact"]')!.click());
+    expect(workspace.setDiffOptions).toHaveBeenCalledWith({ compact: true });
+    workspace.prefs.diffCompact = true;
+    await render();
     expect(node.textContent).toContain("#2");
     expect(node.textContent).toContain("#8");
     expect(node.textContent).toContain("Hunk 1 of 2");
@@ -125,6 +163,7 @@ it("keeps revision captions and reveals only available context between distant p
     expect(node.textContent).toContain("Hunk 2 of 2");
   } finally {
     await act(async () => root.unmount());
+    workspace.prefs.diffCompact = false;
     vi.unstubAllGlobals();
   }
 });

@@ -141,6 +141,7 @@ function LocalFiles({ root }: { root: string }) {
         <div className="flex min-h-0 flex-1 flex-col py-1">
           <FileTreeRoot entry={rootEntry} selected={selected || null} onOpenDirectory={() => setSelected("")} menu={menu}>
             <VirtualFileTree dir="" depth={1} entries={visible} open={open} selected={selected || null}
+              selectedClassName="p4-selected-row"
               onOpenFile={setSelected} onToggle={toggle} menu={menu}
               trailing={item => tracked.has(item.path) && <FilePenIcon aria-label={t("p4.needsReview")} className="size-3.5 text-amber-500" />} />
           </FileTreeRoot>

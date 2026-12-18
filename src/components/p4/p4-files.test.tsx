@@ -9,23 +9,47 @@ import { requestWorkspaceAction, showTree } from "@/lib/p4-navigation";
 import { defaultPrefs } from "@/lib/prefs";
 import { setLanguagePreference } from "@/i18n";
 import type { P4DirEntry, P4EntryStatus, P4FileSearch } from "@/types/p4";
+import type { DiffEntry } from "./p4-diff-stack";
 
 const actions=vi.hoisted(()=>({fileAction:vi.fn(),listDir:vi.fn(),listDepot:vi.fn(),status:vi.fn(),search:vi.fn(),closeSearch:vi.fn(),cancel:vi.fn(),reconcile:vi.fn(),openClean:vi.fn(),epoch:0,connection:{root:"/workspace",port:"server:1666",user:"alice",client:"client",stream:""}}));
 const prefs = { ...defaultPrefs, panelLayouts: { ...defaultPrefs.panelLayouts, p4Files: { "p4-tree": 32, "p4-file-main": 68 } } };
 const updatePanelLayout = vi.fn();
+const navigation = vi.hoisted(() => ({
+  pending: [{ id: "123", files: [
+    { localPath: "/workspace/cache/deep/file.txt", shelved: false },
+    { localPath: "/workspace/cache-extra/file.txt", shelved: false },
+    { localPath: "/workspace/cache/shelf.txt", shelved: true },
+  ] }], selectChange: vi.fn(), selectSubmitted: vi.fn(), setView: vi.fn(),
+  onJump: vi.fn(), searchSubmitted: vi.fn(), searchDepot: vi.fn(),
+}));
 vi.mock("@/state/workspace-context", () => ({
   useWorkspaceSelect: (select: (state: object) => unknown) => select({ prefs }),
   useWorkspacePick: () => ({ updatePanelLayout }),
 }));
-vi.mock("@/state/p4-context",()=>({useP4Pick:()=>({setView:vi.fn(),connection:actions.connection,fileAction:actions.fileAction,listDir:actions.listDir,listDepot:actions.listDepot,reconcile:actions.reconcile,openClean:actions.openClean,filesEpoch:actions.epoch,busy:false})}));
-vi.mock("@/lib/p4",async importOriginal=>({...await importOriginal<typeof import("@/lib/p4")>(),p4Api:{listingStatus:actions.status,openWorkspaceSearch:async()=>({page:actions.search,close:actions.closeSearch}),cancelDepotSearch:actions.cancel}}));
+vi.mock("@/state/p4-context", () => ({
+  useP4Pick: () => ({
+    ...navigation, connection: actions.connection, fileAction: actions.fileAction, listDir: actions.listDir,
+    listDepot: actions.listDepot, reconcile: actions.reconcile, openClean: actions.openClean, filesEpoch: actions.epoch, busy: false,
+  }),
+}));
+vi.mock("@/lib/p4", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/p4")>(),
+  p4Api: {
+    listingStatus: actions.status, openWorkspaceSearch: async () => ({ page: actions.search, close: actions.closeSearch }),
+    cancelDepotSearch: actions.cancel, searchSubmitted: navigation.searchSubmitted, searchDepot: navigation.searchDepot,
+  },
+}));
 vi.mock("@/components/p4/p4-file-history",()=>({P4FileHistory:({path}:{path:string})=><div data-file-history={path}/> }));
 vi.mock("@/components/p4/p4-file-view",()=>({P4FileView:({path}:{path:string})=><div data-file-view={path}/> }));
 vi.mock("@/components/p4/p4-directory-history",()=>({P4DirectoryHistory:({path}:{path:string})=><div data-directory-history={path}/> }));
+vi.mock("./p4-diff-stack", () => ({
+  P4DiffStack: ({ files, onClose }: { files: DiffEntry[]; onClose: () => void }) =>
+    <button data-stack={JSON.stringify(files.map(file => file.source))} onClick={onClose}>Close diff</button>,
+}));
 let root:Root,container:HTMLDivElement,sequence=0;
 function entry(name:string,dir=false,ignored=false):P4DirEntry {return {name:name.split("/").at(-1)!,path:`/workspace/${name}`,dir,ignored,status:"",detail:""};}
 function rows(path:string) {return [...container.querySelectorAll<HTMLButtonElement>('button[data-tree-path]')].filter(row=>row.dataset.treePath===path);}
-async function render(visible = true) {await act(async()=>root.render(<TooltipProvider><P4TreeCacheProvider>{visible && <P4Files/>}</P4TreeCacheProvider></TooltipProvider>));}
+async function render(visible = true) {await act(async()=>root.render(<TooltipProvider><P4TreeCacheProvider>{visible && <P4Files onJump={navigation.onJump}/>}</P4TreeCacheProvider></TooltipProvider>));}
 beforeEach(()=>{
   prefs.p4TreeOrder = defaultPrefs.p4TreeOrder;
   vi.stubGlobal("ResizeObserver",class {observe(){} unobserve(){} disconnect(){}});
@@ -36,6 +60,95 @@ beforeEach(()=>{
   container=document.createElement("div");document.body.append(container);root=createRoot(container);
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();});
+
+function treeSearch() {
+  const input = container.querySelector<HTMLInputElement>("input")!;
+  return {
+    input,
+    type: (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }),
+    press: (key: string, options?: KeyboardEventInit) => act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key, ...options }));
+    }),
+  };
+}
+
+it("filters numbers and paths, then jumps to a loaded change only on explicit Enter", async () => {
+  vi.useFakeTimers();
+  actions.search.mockResolvedValue({ hits: [entry("123.txt")], truncated: false, scope: "" });
+  await render();
+  const { input, type, press } = treeSearch();
+  await type("123");
+  await press("Enter");
+  await act(async () => vi.advanceTimersByTimeAsync(250));
+  expect(rows("/workspace/123.txt")).toHaveLength(1);
+  for (const text of ["file#123", "#123.txt", "CL123", "CL 123 extra", "#0"]) {
+    await type(text);
+    await press("Enter");
+  }
+  await type("#123");
+  await act(async () => vi.advanceTimersByTimeAsync(250));
+  expect(actions.search).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("Go to changelist #123");
+  await press("Enter", { isComposing: true });
+  await press("Enter", { keyCode: 229 });
+  expect(navigation.setView).not.toHaveBeenCalled();
+  await press("Enter");
+  expect(navigation.searchSubmitted).not.toHaveBeenCalled();
+  expect(navigation.selectChange).toHaveBeenCalledExactlyOnceWith("123");
+  expect(navigation.onJump).toHaveBeenCalledExactlyOnceWith({ view: "pending", change: navigation.pending[0] });
+  expect(navigation.setView).toHaveBeenCalledExactlyOnceWith("pending");
+  expect(input.value).toBe("");
+});
+
+it("focuses Depot search from the palette and only opens an exact submitted result", async () => {
+  vi.useFakeTimers();
+  await render();
+  await act(async () => showTree("depot"));
+  const { input, type, press } = treeSearch();
+  await act(async () => requestWorkspaceAction("jump"));
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("#");
+  expect(input.selectionStart).toBe(1);
+  const change = { id: "75" };
+  navigation.searchSubmitted.mockResolvedValueOnce({ changes: [{ id: "175" }] })
+    .mockResolvedValueOnce({ changes: [change] });
+  await type("CL 75");
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(navigation.searchDepot).not.toHaveBeenCalled();
+  expect(navigation.searchSubmitted).not.toHaveBeenCalled();
+  await press("Enter");
+  expect(navigation.searchSubmitted).toHaveBeenCalledExactlyOnceWith(actions.connection, "", "", "75", null, 1, 1);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Changelist not found.");
+  expect(navigation.setView).not.toHaveBeenCalled();
+  await press("Enter");
+  expect(navigation.selectSubmitted).toHaveBeenCalledExactlyOnceWith("75");
+  expect(navigation.onJump).toHaveBeenCalledExactlyOnceWith({ view: "submitted", change });
+  expect(navigation.setView).toHaveBeenCalledExactlyOnceWith("submitted");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("ignores an outstanding lookup after editing the search or leaving the workspace", async () => {
+  await render();
+  const { type, press } = treeSearch();
+  for (const cancel of [() => type("other"), () => render(false)]) {
+    let finish!: () => void;
+    navigation.searchSubmitted.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ changes: [{ id: "75" }] });
+    }));
+    await type("#75");
+    await press("Enter");
+    await press("Enter");
+    await cancel();
+    await act(async () => finish());
+  }
+  expect(navigation.searchSubmitted).toHaveBeenCalledTimes(2);
+  expect(navigation.selectSubmitted).not.toHaveBeenCalled();
+  expect(navigation.setView).not.toHaveBeenCalled();
+});
 
 it("refreshes workspace revisions after sync and rejects a late status from before sync", async () => {
   const path = "/workspace/output.tmp";
@@ -71,6 +184,27 @@ it("distinguishes depot files by case on Windows and separates unknown from unsy
   expect(rows("//depot/a")[0].querySelector('[aria-label="Not synced"]')).not.toBeNull();
 });
 
+it("keeps a selected Depot deletion visible alongside a resolve warning and its revision", async () => {
+  const path = "//depot/old.ts";
+  actions.listDepot.mockImplementation(async (directory: string) => directory
+    ? [{ ...entry("old.ts"), path }] : [{ ...entry("depot", true), path: "//depot" }]);
+  actions.status.mockImplementation(async (_connection, _path, depot) => depot ? [{
+    path, status: "conflict", detail: "Needs resolve\nMarked for delete", haveRev: 4, headRev: 4,
+  }] : []);
+  await render();
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Depot")!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Expand depot"]')!.click());
+  await act(async () => rows(path)[0].click());
+  const row = rows(path)[0];
+  expect(row.getAttribute("aria-current")).toBe("true");
+  expect(row.classList.contains("p4-selected-row")).toBe(true);
+  expect(row.querySelector('[aria-label="Needs resolve"]')).not.toBeNull();
+  expect(row.querySelector('[aria-label="Marked for delete"]')).not.toBeNull();
+  const name = row.querySelector(".truncate.text-diff-del")!;
+  expect(name.textContent).toBe("old.ts");
+  expect(name.nextElementSibling?.textContent).toBe("#4/4");
+});
+
 it("keeps concurrent edit and stale states in search, then refreshes the active query", async () => {
   vi.useFakeTimers();
   const hit = { ...entry("cache/result.ts"), status: "stale", openedForEdit: true, haveRev: 3, headRev: 8 };
@@ -86,13 +220,14 @@ it("keeps concurrent edit and stale states in search, then refreshes the active 
   const row = () => rows(hit.path).at(-1)!;
   expect(row().textContent).toContain("#3/8");
   expect(row().querySelector('[aria-label="Not latest"]')).not.toBeNull();
+  expect(row().querySelector(".truncate.text-status-edit")?.textContent).toBe("result.ts");
   expect(row().querySelector('[aria-label="Checked out for edit"]')).not.toBeNull();
   actions.epoch++;
   await render();
   await act(async () => vi.advanceTimersByTimeAsync(250));
   expect(row().textContent).toContain("#8/8");
   expect(row().querySelectorAll('[aria-label="Checked out for edit"]')).toHaveLength(1);
-  expect(row().querySelector(".text-status-edit")).not.toBeNull();
+  expect(row().querySelector(".truncate.text-status-edit")?.textContent).toBe("result.ts");
 });
 
 it("orders the tabs independently of the active tree and reopens on Workspace", async () => {
@@ -222,9 +357,11 @@ it("keeps known versioned styling during refresh and reapplies rules after a fil
   actions.epoch+=1;await render();
   expect(rows("/workspace/tracked.tmp")[0].classList.contains("text-muted-foreground")).toBe(false);
   expect(rows("/workspace/added.tmp")[0].classList.contains("text-muted-foreground")).toBe(false);
+  expect(rows("/workspace/added.tmp")[0].querySelector(".truncate.text-diff-add")?.textContent).toBe("added.tmp");
   await act(async()=>finish([{path:"/workspace/tracked.tmp",status:"current",detail:"Up to date"}]));
   expect(rows("/workspace/tracked.tmp")[0].classList.contains("text-muted-foreground")).toBe(false);
   expect(rows("/workspace/added.tmp")[0].classList.contains("text-muted-foreground")).toBe(true);
+  expect(rows("/workspace/added.tmp")[0].querySelector(".text-diff-add")).toBeNull();
 });
 
 it.each([false,true])("keeps containers of versioned files visible (Windows: %s)",async(windows)=>{
@@ -360,7 +497,7 @@ it("opens a depot folder after its listing succeeds and reuses that listing", as
   expect(actions.listDepot.mock.calls.filter(([path]) => path === "//depot")).toHaveLength(1);
 });
 
-it("shows a selectable depot root above every depot and limits its menu to history", async () => {
+it("shows a selectable depot root above every depot and limits its menu to read-only actions", async () => {
   actions.listDepot.mockResolvedValue([{ name: "depot", path: "//depot", dir: true, ignored: false, status: "", detail: "" }]);
   await render();
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Depot")!.click());
@@ -371,7 +508,7 @@ it("shows a selectable depot root above every depot and limits its menu to histo
   expect(container.querySelector('[data-directory-history="//"]')).not.toBeNull();
   expect(container.querySelector('[role="group"][aria-label="File view"]')).toBeNull();
   await act(async () => folder.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
-  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(["History"]);
+  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(["Diff opened files in folder", "History"]);
 });
 
 it("keeps filtered matches below the workspace root", async () => {
@@ -449,6 +586,101 @@ it("keeps the depot selected when switching between pending changes and history"
   expect(container.contains(depot)).toBe(true);
   expect(depot.getAttribute("aria-pressed")).toBe("true");
   expect(actions.listDepot).toHaveBeenCalledOnce();
+});
+
+function stack() {
+  return container.querySelector<HTMLButtonElement>("[data-stack]");
+}
+
+async function clickFile(path: string, options: MouseEventInit = {}, type = "click") {
+  const row = rows(path).at(-1)!;
+  await act(async () => {
+    row.focus();
+    row.dispatchEvent(new MouseEvent(type, { bubbles: true, ...options }));
+  });
+}
+
+async function diffShortcut() {
+  await act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "d", code: "KeyD", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+}
+
+it("reopens the built-in diff after close or collapse and resets it on history navigation", async () => {
+  await render();
+  const path = "/workspace/output.tmp";
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Hide preview"]')!.click());
+  await clickFile(path, {}, "dblclick");
+  expect(document.getElementById("p4-file-main")!.hidden).toBe(false);
+  expect(JSON.parse(stack()!.dataset.stack!)).toEqual([{ kind: "opened", path }]);
+  await act(async () => stack()!.click());
+  expect(container.querySelector("[data-file-view]")).not.toBeNull();
+  await clickFile(path, {}, "dblclick");
+  expect(stack()).not.toBeNull();
+  await act(async () => showTree("depot", "//depot/app.ts"));
+  expect(stack()).toBeNull();
+  expect(container.querySelector('[data-file-history="//depot/app.ts"]')).not.toBeNull();
+});
+
+it("diffs toggled and ranged files, skipping directories and clearing targets on navigation", async () => {
+  const paths = ["a", "b", "c"].map(name => "/workspace/" + name);
+  actions.listDir.mockResolvedValue([entry("a"), entry("dir", true), entry("b"), entry("c")]);
+  await render();
+  await clickFile(paths[0]);
+  await clickFile(paths[2], { shiftKey: true });
+  await diffShortcut();
+  expect(JSON.parse(stack()!.dataset.stack!)).toEqual(paths.map(path => ({ kind: "opened", path })));
+  await clickFile(paths[1], { ctrlKey: true });
+  expect(stack()).toBeNull();
+  expect(rows(paths[1])[0].getAttribute("aria-pressed")).toBe("false");
+  await diffShortcut();
+  expect(JSON.parse(stack()!.dataset.stack!)).toEqual([paths[0], paths[2]].map(path => ({ kind: "opened", path })));
+  await clickFile("/workspace/dir");
+  await diffShortcut();
+  expect(stack()).toBeNull();
+  await act(async () => requestWorkspaceAction("checkout"));
+  expect(actions.fileAction).not.toHaveBeenCalled();
+});
+
+it("includes unopened subfolders but excludes sibling folders and shelves in folder diffs", async () => {
+  await render();
+  await clickFile("/workspace/cache");
+  await diffShortcut();
+  expect(JSON.parse(stack()!.dataset.stack!)).toEqual([{ kind: "opened", path: "/workspace/cache/deep/file.txt" }]);
+});
+
+it("discards the stack on leaving Workspace and the selection on changing connections", async () => {
+  await render();
+  await clickFile("/workspace/output.tmp", {}, "dblclick");
+  expect(stack()).not.toBeNull();
+  await act(async () => root.render(
+    <TooltipProvider><P4TreeCacheProvider><P4Files><button>Pending</button></P4Files></P4TreeCacheProvider></TooltipProvider>
+  ));
+  await render();
+  expect(stack()).toBeNull();
+  await clickFile("/workspace/output.tmp");
+  await diffShortcut();
+  expect(stack()).not.toBeNull();
+  actions.connection = { ...actions.connection, client: "another-client" };
+  await render();
+  await diffShortcut();
+  expect(stack()).toBeNull();
+  expect(container.querySelector("[data-file-view]")).toBeNull();
+});
+
+it("routes Ctrl+D to filtered Depot files and discards the stack when the search changes", async () => {
+  vi.useFakeTimers();
+  const path = "//depot/main.ts";
+  navigation.searchDepot.mockResolvedValue({ hits: [{ ...entry("main.ts"), path }], scope: "", truncated: false });
+  await render();
+  await act(async () => showTree("depot"));
+  await treeSearch().type("main");
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  await clickFile(path);
+  await diffShortcut();
+  expect(JSON.parse(stack()!.dataset.stack!)).toEqual([{ kind: "opened", path }]);
+  await treeSearch().type("");
+  expect(stack()).toBeNull();
 });
 
 it("checks out only the selected file and ignores checkout without a selection", async () => {
