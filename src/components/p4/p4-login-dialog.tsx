@@ -17,39 +17,27 @@ export function P4LoginDialog({ connection, finish }: {
   const [challenge, setChallenge] = useState(false);
   const [failed, setFailed] = useState(false);
   const sending = useRef(false);
-  const password = useRef<HTMLInputElement>(null);
-  const code = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement>(null);
 
   async function submit() {
-    if (sending.current || !(challenge ? code.current?.value : password.current?.value)) return;
+    const field = input.current;
+    if (sending.current || !field?.value) return;
     sending.current = true;
     setBusy(true);
     setFailed(false);
-    let verifying = challenge;
     try {
-      if (!verifying) {
-        const step = await p4Api.login(connection, password.current!.value, "");
-        if (!password.current) return;
-        password.current.value = "";
-        if (step === "ready") return finish(true);
-        if (step !== "codeRequired") return setFailed(true);
-        verifying = true;
-        setChallenge(true);
-      }
-      if (!code.current?.value) {
-        code.current?.focus();
-        return;
-      }
-      const result = await p4Api.login(connection, "", code.current.value);
-      if (!code.current) return;
-      code.current.value = "";
-      if (result === "ready") finish(true);
+      const step = await p4Api.login(connection, challenge ? "" : field.value, challenge ? field.value : "");
+      if (input.current !== field) return;
+      field.value = "";
+      if (step === "ready") finish(true);
+      else if (!challenge && step === "codeRequired") setChallenge(true);
       else setFailed(true);
     } catch {
+      if (input.current !== field) return;
       setFailed(true);
-      if (code.current) code.current.value = "";
-      if (verifying) code.current?.focus();
-      else password.current?.select();
+      if (challenge) field.value = "";
+      field.focus();
+      field.select();
     } finally {
       sending.current = false;
       setBusy(false);
@@ -64,16 +52,14 @@ export function P4LoginDialog({ connection, finish }: {
           <DialogDescription className="break-all">{connection.user} @ {connection.port}</DialogDescription>
           <div className="break-all font-mono text-xs">{connection.client}</div>
         </DialogHeader>
-        <div className="grid gap-2">
-          <Label htmlFor="p4-password">{t("p4.password")}</Label>
-          <Input ref={password} id="p4-password" type="password" autoComplete="off" autoFocus required disabled={challenge}
-            placeholder={challenge ? t("p4.passwordAccepted") : undefined} readOnly={busy} />
-        </div>
-        <div className="grid gap-2">
+        {challenge ? <div key="code" className="grid gap-2">
           <Label htmlFor="p4-code">{t("p4.codeLabel")}</Label>
-          <Input ref={code} id="p4-code" required={challenge} placeholder={challenge ? undefined : t("p4.ifRequired")}
-            inputMode="numeric" type="password" autoComplete="one-time-code" pattern="[0-9]*" maxLength={32} readOnly={busy} />
-        </div>
+          <Input ref={input} id="p4-code" type="password" autoComplete="one-time-code" autoFocus required
+            inputMode="numeric" pattern="[0-9]*" maxLength={32} readOnly={busy} />
+        </div> : <div key="password" className="grid gap-2">
+          <Label htmlFor="p4-password">{t("p4.password")}</Label>
+          <Input ref={input} id="p4-password" type="password" autoComplete="off" autoFocus required readOnly={busy} />
+        </div>}
         {failed && <p role="alert" className="text-sm text-destructive">{t(challenge ? "p4.codeFailed" : "p4.signInFailed")}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => finish(false)}>{t("p4.cancel")}</Button>

@@ -12,7 +12,7 @@ const finish = vi.fn();
 const login = vi.mocked(p4Api.login);
 let root: ReturnType<typeof createRoot>;
 let password: HTMLInputElement;
-let code: HTMLInputElement;
+
 const submit = () => act(async () => document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
 
 beforeEach(async () => {
@@ -20,7 +20,7 @@ beforeEach(async () => {
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(<P4LoginDialog connection={connection} finish={finish} />));
   password = document.querySelector<HTMLInputElement>("#p4-password")!;
-  code = document.querySelector<HTMLInputElement>("#p4-code")!;
+  expect(document.querySelector("#p4-code")).toBeNull();
   password.value = "test password";
 });
 
@@ -29,13 +29,15 @@ afterEach(async () => {
   vi.resetAllMocks();
 });
 
-it("accepts both fields in one submit and retries only the code", async () => {
+it("requests a code only after a challenge and retries only that code", async () => {
   login.mockResolvedValueOnce("codeRequired").mockRejectedValueOnce(new Error("sensitive output")).mockResolvedValueOnce("ready");
+  await submit();
+  const code = document.querySelector<HTMLInputElement>("#p4-code")!;
   code.value = "001234";
   await submit();
   expect(login.mock.calls).toEqual([[connection, "test password", ""], [connection, "", "001234"]]);
   expect(password.value).toBe("");
-  expect(password.disabled).toBe(true);
+  expect(document.querySelector("#p4-password")).toBeNull();
   expect(code.value).toBe("");
   expect(document.querySelector('[role="alert"]')).not.toBeNull();
   expect(document.body.textContent).not.toContain("sensitive output");
@@ -47,10 +49,11 @@ it("accepts both fields in one submit and retries only the code", async () => {
   expect(finish).toHaveBeenCalledExactlyOnceWith(true);
 });
 
-it("waits for a code in the same form when it was omitted", async () => {
+it("focuses the new code field when required", async () => {
   login.mockResolvedValueOnce("codeRequired").mockResolvedValueOnce("ready");
   await submit();
   expect(login).toHaveBeenCalledTimes(1);
+  const code = document.querySelector<HTMLInputElement>("#p4-code")!;
   expect(code.required).toBe(true);
   expect(document.activeElement).toBe(code);
   code.value = "012345";
@@ -60,16 +63,15 @@ it("waits for a code in the same form when it was omitted", async () => {
 
 it("never forwards a code to a password-only server", async () => {
   login.mockResolvedValueOnce("ready");
-  code.value = "123456";
+  expect(document.querySelectorAll("input")).toHaveLength(1);
   await submit();
   expect(login).toHaveBeenCalledExactlyOnceWith(connection, "test password", "");
   expect(finish).toHaveBeenCalledExactlyOnceWith(true);
 });
 
-it("drops a queued code when the profile closes during password verification", async () => {
+it("ignores a late challenge when the profile closes during password verification", async () => {
   let accepted!: () => void;
   login.mockReturnValueOnce(new Promise(resolve => { accepted = () => resolve("codeRequired"); }));
-  code.value = "001234";
   await submit();
   await act(async () => root.render(null));
   await act(async () => accepted());
