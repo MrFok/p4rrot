@@ -1,6 +1,7 @@
 import type { FileDiff } from "@/types/diff";
 
-export type P4OpenedDiff = FileDiff | { unavailable: "missing" | "permissionDenied" | "unreadable" };
+export type P4Preview = FileDiff & { baseRevision?: number | null; action?: string };
+export type P4OpenedDiff = P4Preview | { unavailable: "missing" | "permissionDenied" | "unreadable" };
 
 export interface P4Connection {
   root: string;
@@ -66,6 +67,14 @@ export interface P4File extends P4StatusFlags {
 
 export interface P4StreamChange { path: string; baseChange: string }
 
+export interface SubmitSelection {
+  selectedPaths: string[];
+  expectedPaths: string[];
+  expectedActions: string[];
+  expectedStream?: string;
+  moveUncheckedToDefault?: boolean;
+}
+
 export interface P4Changelist {
   id: string;
   user: string;
@@ -77,6 +86,7 @@ export interface P4Changelist {
   files: P4File[];
   stream?: P4StreamChange | null;
   shelvedStream?: P4StreamChange | null;
+  shelfFingerprint?: string;
 }
 
 export interface P4ChangePage {
@@ -97,6 +107,7 @@ export interface P4ResolveView {
   autoMergeable: boolean;
   comparable: boolean;
   workingCopy: boolean;
+  incomingSpec?: string;
   pendingResolves: number;
   diff: FileDiff;
 }

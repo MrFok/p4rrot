@@ -24,6 +24,8 @@ use sync::file_at;
 pub use sync::{get_revision, revision_targets, sync, P4GetRevision, P4SyncResult, RevisionOutput};
 mod search;
 pub use search::WorkspaceSearch;
+mod submit_selection;
+pub use submit_selection::P4SubmitSelection;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -43,6 +45,7 @@ use crate::p4::parse::{
     parse_ztag, path_is_within, read_description, set_description, set_spec_field, spec_field,
     valid_client_name, valid_depot_path, ZtagRecord,
 };
+use crate::p4::shelves::verify_shelf;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,7 +142,7 @@ pub struct P4File {
     pub flags: P4StatusFlags,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4StreamChange {
     pub path: String,
@@ -159,6 +162,8 @@ pub struct P4Changelist {
     pub files: Vec<P4File>,
     pub stream: Option<P4StreamChange>,
     pub shelved_stream: Option<P4StreamChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shelf_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -627,7 +632,7 @@ pub fn shelf_diff(
     depot_path: &str,
     change_id: &str,
     ignore_whitespace: bool,
-) -> AppResult<FileDiff> {
+) -> AppResult<P4OpenedDiff> {
     let id = require_numbered(change_id)?;
     if !depot_path.starts_with("//") {
         return Err(AppError::msg("Shelf diff needs a depot path."));
@@ -641,21 +646,28 @@ pub fn shelf_diff(
     let have = format!("{depot_path}#{base}");
     let action = field(&record, "action");
     let deleted = action == "delete" || action == "move/delete";
-    if deleted || action == "add" || action == "move/add" {
+    let added = action == "add" || action == "move/add";
+    let diff = if deleted || added {
         let spec = if deleted { &have } else { &shelf };
-        return printed_file_diff(
+        printed_file_diff(
             &env,
             depot_path,
             spec,
             file_type_is_binary(&field(&record, "type")),
             deleted,
-        );
-    }
-    cli::preview_diff(
-        &env,
-        &["diff2", cli::unified_diff(ignore_whitespace), &have, &shelf],
-        depot_path,
-    )
+        )?
+    } else {
+        cli::preview_diff(
+            &env,
+            &["diff2", cli::unified_diff(ignore_whitespace), &have, &shelf],
+            depot_path,
+        )?
+    };
+    Ok(P4OpenedDiff::Compared {
+        diff,
+        base_revision: if added { None } else { base.parse().ok() },
+        action,
+    })
 }
 
 pub fn revision_diff(
@@ -829,10 +841,13 @@ pub fn submit(
     change_id: &str,
     description: &str,
     jobs: Option<&super::P4JobEdit>,
+    selection: &P4SubmitSelection,
 ) -> AppResult<()> {
     require_description(description)?;
+    let selection = selection.validate(change_id)?;
     let env = env_for(connection);
     let (spec, fix_statuses) = change_spec(connection, change_id, description, jobs)?;
+    let spec = selection.prepare(&env, &spec)?;
     let args: &[&str] = if fix_statuses {
         &["submit", "-s", "-i"]
     } else {
@@ -851,13 +866,17 @@ pub fn save_change(
     require_description(description)?;
     let env = env_for(connection);
     let (spec, fix_statuses) = change_spec(connection, change_id, description, jobs)?;
+    let output = write_change(&env, &spec, fix_statuses)?;
+    Ok(created_change_id(&output).unwrap_or_else(|| change_id.to_string()))
+}
+
+fn write_change(env: &P4Env, spec: &str, fix_statuses: bool) -> AppResult<String> {
     let args: &[&str] = if fix_statuses {
         &["change", "-s", "-i"]
     } else {
         &["change", "-i"]
     };
-    let output = run_ok(&env, args, Some(&spec))?;
-    Ok(created_change_id(&output).unwrap_or_else(|| change_id.to_string()))
+    run_ok(env, args, Some(spec))
 }
 
 pub fn new_change(connection: &P4Connection, description: &str) -> AppResult<String> {
@@ -995,6 +1014,7 @@ pub fn submit_shelf(
     connection: &P4Connection,
     change_id: &str,
     description: &str,
+    fingerprint: &str,
     jobs: Option<&super::P4JobEdit>,
 ) -> AppResult<()> {
     require_description(description)?;
@@ -1007,8 +1027,12 @@ pub fn submit_shelf(
             AppError::msg("Choose your own pending shelved changelist in this workspace.")
         })?;
     validate_shelf_submission(connection, change)?;
-    save_change(connection, &id, description, jobs)?;
-    run_ok(&env_for(connection), &["submit", "-e", &id], None)?;
+    let env = env_for(connection);
+    let (spec, fix_statuses) = change_spec(connection, &id, description, jobs)?;
+    verify_shelf(connection, &id, fingerprint)?;
+    write_change(&env, &spec, fix_statuses)?;
+    verify_shelf(connection, &id, fingerprint)?;
+    run_ok(&env, &["submit", "-e", &id], None)?;
     Ok(())
 }
 
@@ -1030,36 +1054,106 @@ fn validate_shelf_submission(connection: &P4Connection, change: &P4Changelist) -
     Ok(())
 }
 
-fn shelve_args(id: String, force: bool) -> Vec<String> {
-    let mut args = vec!["shelve".to_string()];
-    if force {
-        args.push("-f".into());
+fn shelve_args(
+    files: &[String],
+    whole_change: bool,
+    stream: Option<&P4StreamChange>,
+) -> AppResult<Vec<&'static str>> {
+    if (files.is_empty() && stream.is_none()) || (!whole_change && stream.is_some()) {
+        return Err(AppError::msg("Choose files or a stream to shelve."));
     }
-    args.extend(["-c".into(), id]);
-    args
+    for path in files {
+        super::history::exact_depot(path)?;
+        if path.trim() != path || path.contains('\u{fffd}') {
+            return Err(AppError::msg("Choose an exact depot path."));
+        }
+    }
+    let mut args = vec!["shelve"];
+    if files.is_empty() {
+        args.push("-As");
+    } else if stream.is_none() {
+        args.push("-Af");
+    }
+    Ok(args)
+}
+
+fn verify_shelve_opened(
+    env: &P4Env,
+    id: &str,
+    files: &[String],
+    expected_stream: Option<&P4StreamChange>,
+    opened: &str,
+) -> AppResult<()> {
+    let stale = || AppError::StaleReview(super::review::STALE);
+    let mut remaining: std::collections::HashSet<_> = files.iter().map(String::as_str).collect();
+    if remaining.len() != files.len() {
+        return Err(stale());
+    }
+    let mut stream = None;
+    for row in serde_json::Deserializer::from_str(opened).into_iter::<ZtagRecord>() {
+        let row = row.map_err(|_| stale())?;
+        if row.get("change").map(String::as_str) != Some(id)
+            || row.contains_key("severity")
+            || row.contains_key("data")
+            || row.get("user").is_some_and(|user| user != &env.user)
+            || row
+                .get("client")
+                .is_some_and(|client| client != &env.client)
+        {
+            return Err(stale());
+        }
+        match (row.get("depotFile"), row.get("stream")) {
+            (Some(path), None) if remaining.remove(path.as_str()) => {}
+            (None, Some(_)) if stream.is_none() => {
+                stream = Some(stream_from_record(&row).ok_or_else(stale)?);
+            }
+            _ => return Err(stale()),
+        }
+    }
+    if !remaining.is_empty() || stream.as_ref() != expected_stream {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 pub fn shelve(
     connection: &P4Connection,
     change_id: &str,
     files: &[String],
-    force: bool,
+    fingerprint: Option<&str>,
+    whole_change: bool,
+    expected_stream: Option<&P4StreamChange>,
 ) -> AppResult<()> {
-    let id = require_numbered(change_id)?;
+    let id = super::review::number(change_id)?;
     let env = env_for(connection);
-    let mut args = shelve_args(id, force);
-    args.extend(
-        files
-            .iter()
-            .map(|path| workspace_file_spec(&connection.root, path)),
-    );
-    run_owned(&env, &args, None)?;
+    let mut args: Vec<&str> = shelve_args(files, whole_change, expected_stream)?;
+    if whole_change {
+        let opened = run_ok(&env, &["-Mj", "-ztag", "opened", "-c", &id], None)?;
+        verify_shelve_opened(&env, &id, files, expected_stream, &opened)?;
+    }
+    if let Some(fingerprint) = fingerprint {
+        verify_shelf(connection, &id, fingerprint)?;
+        args.push("-f");
+    }
+    args.extend(["-c", id.as_str()]);
+    if files.iter().all(|path| path.is_ascii()) {
+        cli::run_p4_ok_files(&env, &args, files)?;
+    } else {
+        let mut argv = args;
+        argv.extend(files.iter().map(String::as_str));
+        run_ok(&env, &argv, None)?;
+    }
     Ok(())
 }
 
-pub fn delete_shelf(connection: &P4Connection, change_id: &str) -> AppResult<()> {
-    let id = require_numbered(change_id)?;
+pub fn delete_shelf(
+    connection: &P4Connection,
+    change_id: &str,
+    fingerprint: &str,
+) -> AppResult<()> {
+    let id = super::review::number(change_id)?;
     let env = env_for(connection);
+    verify_shelf(connection, &id, fingerprint)?;
     run_ok(&env, &["shelve", "-d", "-c", &id], None)?;
     Ok(())
 }
@@ -1687,6 +1781,7 @@ fn load_pending_summary(connection: &P4Connection) -> AppResult<Vec<P4Changelist
         files: by_change.remove("default").unwrap_or_default(),
         stream: None,
         shelved_stream: None,
+        shelf_fingerprint: None,
     }];
     let numbered = pending_summaries(connection, pending, shelved, by_change);
     changes.extend(numbered);
@@ -1790,6 +1885,7 @@ fn pending_summaries(
             shelved: false,
             stream: None,
             shelved_stream: None,
+            shelf_fingerprint: None,
         });
     }
     changes.sort_by_key(|change| std::cmp::Reverse(change_number(&change.id)));
@@ -1891,6 +1987,7 @@ pub(super) fn change_from_record(
         } else {
             None
         },
+        shelf_fingerprint: None,
     }
 }
 
@@ -2400,12 +2497,64 @@ fn first_text(preferred: Option<&String>, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn shelving_requires_explicit_force_to_replace_files() {
-        assert_eq!(super::shelve_args("7".into(), false), ["shelve", "-c", "7"]);
+    fn shelving_limits_file_and_stream_targets() {
+        let files = ["//depot/a file".to_string()];
+        let stream = P4StreamChange {
+            path: "//streams/main".into(),
+            base_change: "5".into(),
+        };
+        assert_eq!(shelve_args(&files, false, None).unwrap(), ["shelve", "-Af"]);
+        assert_eq!(shelve_args(&files, true, None).unwrap(), ["shelve", "-Af"]);
         assert_eq!(
-            super::shelve_args("7".into(), true),
-            ["shelve", "-f", "-c", "7"]
+            shelve_args(&[], true, Some(&stream)).unwrap(),
+            ["shelve", "-As"]
         );
+        assert_eq!(
+            shelve_args(&files, true, Some(&stream)).unwrap(),
+            ["shelve"]
+        );
+        assert!(shelve_args(&files, false, Some(&stream)).is_err());
+        for whole in [true, false] {
+            assert!(shelve_args(&[], whole, None).is_err());
+            for path in ["//depot/...", "//depot/*", "//depot/a#3", "//depot/a\n"] {
+                assert!(shelve_args(&[path.into()], whole, None).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn whole_shelve_rejects_changes_to_opened_membership_before_overwrite() {
+        let env = env_for(&mutation_connection(Path::new("workspace")));
+        let files = ["//depot/b", "//depot/a"].map(String::from);
+        let stream = P4StreamChange {
+            path: "//streams/main".into(),
+            base_change: "5".into(),
+        };
+        let a = r#"{"change":"7","depotFile":"//depot/a","user":"alice","client":"dev-pc"}"#;
+        let b = r#"{"change":"7","depotFile":"//depot/b","user":"alice","client":"dev-pc"}"#;
+        let s = r#"{"change":"7","stream":"//streams/main","haveChange":"5"}"#;
+        let opened = format!("{a}\n{b}");
+        let all = format!("{opened}\n{s}");
+        verify_shelve_opened(&env, "7", &files, None, &opened).unwrap();
+        verify_shelve_opened(&env, "7", &[], Some(&stream), s).unwrap();
+        let check = |rows: &str| verify_shelve_opened(&env, "7", &files, Some(&stream), rows);
+        check(&all).unwrap();
+        assert!(verify_shelve_opened(&env, "7", &files, None, &all).is_err());
+        for stale in [
+            opened,
+            format!("{a}\n{s}"),
+            format!("{all}\n{}", b.replace("/b", "/extra")),
+            all.replace("/b", "/other"),
+            all.replace("/main", "/dev"),
+            all.replace('5', "6"),
+            all.replace("alice", "other"),
+            all.replace('7', "8"),
+            format!("{all}\n{a}"),
+            format!("{all}\n{s}"),
+            format!("{all}\n{{"),
+        ] {
+            assert!(matches!(check(&stale), Err(AppError::StaleReview(_))));
+        }
     }
 
     use crate::repository_detection::{pick_closer, RepoDetection};
@@ -3183,6 +3332,7 @@ mod tests {
             files: Vec::new(),
             stream: None,
             shelved_stream: None,
+            shelf_fingerprint: None,
         };
         assert!(change_matches(&change, "stream"));
         assert!(change_matches(&change, "900"));
@@ -3346,6 +3496,7 @@ mod pending_action_tests {
             files: Vec::new(),
             stream: None,
             shelved_stream: None,
+            shelf_fingerprint: None,
         };
         assert!(validate_shelf_submission(&connection, &change).is_ok());
         change.stream = Some(P4StreamChange {

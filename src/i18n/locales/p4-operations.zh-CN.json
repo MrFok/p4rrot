@@ -1,5 +1,15 @@
 {
   "errors": {
+    "submitSelection": {
+      "streamChanged": "变更列表中的 Stream 已更改。请刷新并重新检查变更列表后再提交。"
+    },
+    "partialSubmit": {
+      "invalid": "请从当前变更列表中选择文件后重试。",
+      "changed": "变更列表已更改。请刷新并重新检查所选文件。",
+      "consent": "提交前，请确认将未勾选的文件移至默认变更列表。",
+      "shelf": "变更列表中有搁置内容，无法提交已打开的文件。",
+      "unsupported": "变更列表包含移动操作或 Stream 定义时，请提交整个变更列表。"
+    },
     "cleanAction": "请至少选择一项清理操作。",
     "cleanPath": "清理路径不能包含通配符或控制字符。",
     "cleanRegular": "清理仅支持普通工作区文件。",

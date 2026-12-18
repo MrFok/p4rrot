@@ -29,7 +29,7 @@ pub struct P4JobEdit {
 #[serde(rename_all = "camelCase")]
 pub struct P4ChangeJobs {
     fingerprint: String,
-    description: String,
+    pub(super) description: String,
     links: Vec<JobLink>,
     statuses: Vec<String>,
     default_status: Option<String>,
@@ -253,6 +253,64 @@ pub fn job_changes(connection: &P4Connection, id: &str) -> AppResult<Vec<String>
                 .ok_or_else(|| AppError::msg("Cannot read linked change."))
         })
         .collect()
+}
+
+pub fn submitted_jobs(connection: &P4Connection, id: &str) -> AppResult<P4JobPage> {
+    if !id.bytes().all(|c| c.is_ascii_digit()) || id.parse::<i64>().unwrap_or_default() <= 0 {
+        return Err(AppError::msg("Choose a numbered changelist."));
+    }
+    let fixes = records(connection, &["-Mj", "-ztag", "fixes", "-c", id, "-m", "51"])?;
+    let mut jobs = Vec::new();
+    for row in fixes.iter().take(50) {
+        let key = row["Job"]
+            .as_str()
+            .filter(|key| valid_word(key))
+            .ok_or_else(|| AppError::msg("Cannot read Perforce jobs."))?;
+        jobs.push(P4Job {
+            id: key.into(),
+            status: row["Status"].as_str().unwrap_or_default().into(),
+            description: String::new(),
+        });
+    }
+    if !jobs.is_empty() {
+        let sample = rows(connection, "", "1")?;
+        let field = field_name(definition(&sample), "code:101", "Job");
+        for group in jobs.chunks_mut(12) {
+            let query = group
+                .iter()
+                .filter(|job| validate_job(&job.id).is_ok())
+                .map(|job| format!("{field}={}", job.id))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            if query.is_empty() {
+                continue;
+            }
+            let result = rows(connection, &query, "51")?;
+            let description = field_name(definition(&result), "code:105", "Description");
+            let status = field_name(definition(&result), "code:102", "Status");
+            for job in group {
+                if let Some(row) = result
+                    .iter()
+                    .find(|row| row[field].as_str() == Some(&job.id))
+                {
+                    job.description = row[description]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .chars()
+                        .take(240)
+                        .collect();
+                    if let Some(value) = row[status].as_str() {
+                        job.status = value.to_owned();
+                    }
+                }
+            }
+        }
+    }
+    Ok(P4JobPage {
+        jobs,
+        more: fixes.len() > 50,
+    })
 }
 
 fn read_form(connection: &P4Connection, id: &str) -> AppResult<String> {

@@ -1,5 +1,15 @@
 {
   "errors": {
+    "submitSelection": {
+      "streamChanged": "The changelist's stream changed. Refresh and review the changelist before submitting."
+    },
+    "partialSubmit": {
+      "invalid": "Select files from the current changelist and try again.",
+      "changed": "The changelist changed. Refresh it and review the selected files again.",
+      "consent": "Confirm moving unchecked files to the default changelist before submitting.",
+      "shelf": "Cannot submit opened files while the changelist has a shelf.",
+      "unsupported": "Submit the whole changelist when it includes moves or a stream definition."
+    },
     "cleanAction": "Choose at least one cleanup action.",
     "cleanPath": "Cleanup requires file and folder names without wildcards or control characters.",
     "cleanRegular": "Cleanup supports regular workspace files only.",

@@ -39,6 +39,7 @@ import type {
   P4Executables,
   P4OpenResult,
   P4OpenedDiff,
+  P4Preview,
   P4ResolveView,
   P4SyncResult,
   P4SyncSummary,
@@ -48,6 +49,7 @@ import type {
   P4RevisionPage,
   P4HistoryCursor,
   P4PathHistoryRequest,
+  SubmitSelection,
 } from "@/types/p4";
 import type { FileDiff, ImagePair } from "@/types/diff";
 import { reportP4Availability, reportP4Error } from "./executable-availability";
@@ -139,7 +141,7 @@ export const p4Api = {
     call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace }),
   revisionTargets: (connection: P4Connection, changeId: string) => call<string[]>("p4_revision_targets", { connection, changeId }),
   shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace }),
+    call<P4Preview>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace }),
   imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
   annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
   compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
@@ -180,6 +182,8 @@ export const p4Api = {
   workspaceSettings: (connection: P4Connection) => call<P4WorkspaceSettings>("p4_workspace_settings", {connection}),
   saveWorkspace: (connection: P4Connection, edit: P4WorkspaceEdit, fingerprint: string) =>
     call<P4Connection>("p4_save_workspace", { connection, edit, fingerprint }),
+  submittedJobs: (connection: P4Connection, changeId: string) =>
+    call<P4JobPage>("p4_submitted_jobs", { connection, changeId }),
   changeJobs: (connection: P4Connection, changeId: string) =>
     call<P4ChangeJobs>("p4_change_jobs", { connection, changeId }),
   jobDetail: (connection: P4Connection, id: string) =>
@@ -188,8 +192,8 @@ export const p4Api = {
     call<string[]>("p4_job_changes", { connection, id }),
   searchJobs: (connection: P4Connection, query: string) =>
     call<P4JobPage>("p4_search_jobs", { connection, query }),
-  submit: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>
-    call<void>("p4_submit", { connection, changeId, description, jobs }),
+  submit: (connection: P4Connection, changeId: string, description: string, jobs: P4JobEdit | undefined, selection: SubmitSelection) =>
+    call<void>("p4_submit", { connection, changeId, description, jobs, selection }),
   saveChange: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>
     call<string>("p4_save_change", { connection, changeId, description, jobs }),
   newChange: (connection: P4Connection, description: string) =>
@@ -203,12 +207,12 @@ export const p4Api = {
   revert: (connection: P4Connection, files: string[], wipe?: string[]) =>
     call<void>("p4_revert", { connection, files, wipe: wipe ?? null }),
   revertUnchanged: (connection: P4Connection, scope: {changeId?:string; paths?:string[]} = {}) => call<void>("p4_revert_unchanged", { connection, changeId:scope.changeId ?? null, paths:scope.paths ?? [] }),
-  submitShelf: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>
-    call<void>("p4_submit_shelf", { connection, changeId, description, jobs }),
-  shelve: (connection: P4Connection, changeId: string, files?: string[], force = false) =>
-    call<void>("p4_shelve", { connection, changeId, files: files ?? null, force }),
-  deleteShelf: (connection: P4Connection, changeId: string) =>
-    call<void>("p4_delete_shelf", { connection, changeId }),
+  submitShelf: (connection: P4Connection, changeId: string, description: string, fingerprint: string, jobs?: P4JobEdit) =>
+    call<void>("p4_submit_shelf", { connection, changeId, description, fingerprint, jobs }),
+  shelve: (connection: P4Connection, changeId: string, files: string[], fingerprint?: string, wholeChange = false, expectedStream: P4Changelist["stream"] = null) =>
+    call<void>("p4_shelve", { connection, changeId, files, fingerprint, wholeChange, expectedStream }),
+  deleteShelf: (connection: P4Connection, changeId: string, fingerprint: string) =>
+    call<void>("p4_delete_shelf", { connection, changeId, fingerprint }),
   manualResolveView: (connection: P4Connection, path: string) =>
     call<P4ManualResolve>("p4_manual_resolve_view", { connection, path }),
   manualResolveExternal: (connection: P4Connection, path: string, text: string, fingerprint: string, tool: string) => call<string>("p4_manual_resolve_external", { connection, path, text, fingerprint, tool }),

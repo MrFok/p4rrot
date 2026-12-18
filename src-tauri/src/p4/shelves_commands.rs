@@ -1,4 +1,4 @@
-use crate::{blocking, diff, error::AppResult, p4};
+use crate::{blocking, error::AppResult, p4};
 
 #[tauri::command]
 pub(crate) async fn p4_list_shelves(
@@ -32,7 +32,7 @@ pub(crate) async fn p4_shelf_diff(
     depot_path: String,
     change_id: String,
     ignore_whitespace: Option<bool>,
-) -> AppResult<diff::FileDiff> {
+) -> AppResult<p4::P4OpenedDiff> {
     blocking(move || {
         p4::shelf_diff(
             &connection,
@@ -48,19 +48,31 @@ pub(crate) async fn p4_shelf_diff(
 pub(crate) async fn p4_shelve(
     connection: p4::P4Connection,
     change_id: String,
-    files: Option<Vec<String>>,
-    force: Option<bool>,
+    files: Vec<String>,
+    fingerprint: Option<String>,
+    whole_change: Option<bool>,
+    expected_stream: Option<p4::workspace::P4StreamChange>,
 ) -> AppResult<()> {
-    let files = files.unwrap_or_default();
-    blocking(move || p4::shelve(&connection, &change_id, &files, force.unwrap_or(false))).await
+    blocking(move || {
+        p4::shelve(
+            &connection,
+            &change_id,
+            &files,
+            fingerprint.as_deref(),
+            whole_change.unwrap_or(false),
+            expected_stream.as_ref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn p4_delete_shelf(
     connection: p4::P4Connection,
     change_id: String,
+    fingerprint: String,
 ) -> AppResult<()> {
-    blocking(move || p4::delete_shelf(&connection, &change_id)).await
+    blocking(move || p4::delete_shelf(&connection, &change_id, &fingerprint)).await
 }
 
 #[tauri::command]
@@ -68,9 +80,19 @@ pub(crate) async fn p4_submit_shelf(
     connection: p4::P4Connection,
     change_id: String,
     description: String,
+    fingerprint: String,
     jobs: Option<p4::P4JobEdit>,
 ) -> AppResult<()> {
-    blocking(move || p4::submit_shelf(&connection, &change_id, &description, jobs.as_ref())).await
+    blocking(move || {
+        p4::submit_shelf(
+            &connection,
+            &change_id,
+            &description,
+            &fingerprint,
+            jobs.as_ref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

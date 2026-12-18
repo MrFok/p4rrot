@@ -10,6 +10,11 @@ const integrate: P4IntegrateRequest = { source: "//depot/main/file.txt", target:
 
 describe("Perforce operation preview approval", () => {
   it("localizes known application errors while preserving native command diagnostics", () => {
+    const streamChanged = "The changelist's stream changed. Refresh and review the changelist before submitting.";
+    expect(p4DisplayError(streamChanged, "en")).toBe(streamChanged);
+    expect(p4DisplayError(streamChanged, "zh-CN")).toBe(
+      i18n.getResource("zh-CN", "translation", "p4-operations.errors.submitSelection.streamChanged"),
+    );
     expect(p4OperationErrorKey("The operation or workspace changed. Preview it again before applying.")).toBe("p4-operations.errors.stale");
     expect(p4OperationErrorKey("Perforce client error: fixture diagnostic")).toBeNull();
   });

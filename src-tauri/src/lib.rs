@@ -1437,20 +1437,25 @@ async fn open_git_file_in_editor(
 async fn open_diff_document(
     source: file_tools::DocumentSource,
     line: Option<u32>,
+    editor_id: Option<String>,
     external_diff: bool,
+    use_p4_merge: Option<bool>,
     fingerprint: Option<String>,
     app: AppHandle,
-    files: State<'_, file_tools::ExternalFiles>,
 ) -> AppResult<()> {
-    let files = files.inner().clone();
     blocking(move || {
-        let pair = source.files(file_tools::FILE_LIMIT)?;
         let prefs = prefs::load_prefs(&app)?;
+        let pair = source.files(file_tools::FILE_LIMIT)?;
         if external_diff {
             if let Some(expected) = fingerprint {
                 pair.verify_preview(&expected)?;
             }
-            file_tools::external_diff(pair, Some(&prefs.p4_diff_tool), move |message| {
+            let tool = if use_p4_merge == Some(true) {
+                "p4merge"
+            } else {
+                &prefs.p4_diff_tool
+            };
+            file_tools::external_diff(pair, Some(tool), move |message| {
                 let _ = app.emit(
                     "tool-error",
                     ToolError {
@@ -1459,8 +1464,9 @@ async fn open_diff_document(
                 );
             })
         } else {
-            let path = files.editor(&pair)?;
-            file_tools::open_editor(&path, line, &prefs.editor_id)
+            let path = app.state::<file_tools::ExternalFiles>().editor(&pair)?;
+            let editor = editor_id.as_deref().unwrap_or(&prefs.editor_id);
+            file_tools::open_editor(&path, line, editor)
         }
     })
     .await
@@ -1994,6 +2000,14 @@ async fn p4_save_workspace(
 }
 
 #[tauri::command]
+async fn p4_submitted_jobs(
+    connection: p4::P4Connection,
+    change_id: String,
+) -> AppResult<p4::P4JobPage> {
+    blocking(move || p4::submitted_jobs(&connection, &change_id)).await
+}
+
+#[tauri::command]
 async fn p4_change_jobs(
     connection: p4::P4Connection,
     change_id: String,
@@ -2022,8 +2036,18 @@ async fn p4_submit(
     change_id: String,
     description: String,
     jobs: Option<p4::P4JobEdit>,
+    selection: p4::P4SubmitSelection,
 ) -> AppResult<()> {
-    blocking(move || p4::submit(&connection, &change_id, &description, jobs.as_ref())).await
+    blocking(move || {
+        p4::submit(
+            &connection,
+            &change_id,
+            &description,
+            jobs.as_ref(),
+            &selection,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2958,6 +2982,7 @@ pub fn run() {
             p4_preview_label_tag,
             p4_apply_label_tag,
             p4_apply_switch,
+            p4_submitted_jobs,
             p4_change_jobs,
             p4_search_jobs,
             p4_job_detail,

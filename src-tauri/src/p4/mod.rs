@@ -14,7 +14,7 @@ pub use images::{image_pair, P4FileSource};
 pub use integration::{
     apply_integration, preview_integration, P4IntegrationPreview, P4IntegrationRequest,
 };
-pub use jobs::{change_jobs, search_jobs, P4ChangeJobs, P4JobEdit, P4JobPage};
+pub use jobs::{change_jobs, search_jobs, submitted_jobs, P4ChangeJobs, P4JobEdit, P4JobPage};
 pub use jobs::{job_changes, job_detail, JobDetail};
 mod offline;
 pub use offline::{offline_edit, offline_list};
@@ -75,7 +75,7 @@ pub use workspace::{
     P4Connection, P4CreateRequest, P4DepotEntry, P4Describe, P4DirEntry, P4EntryStatus,
     P4FileSearch, P4GetRevision, P4HistoryCursor, P4Location, P4ManualResolve, P4Open,
     P4OpenedDiff, P4PathHistoryRequest, P4ResolveView, P4RevisionPage, P4StreamOption,
-    P4SyncResult, RevisionOutput, WorkspaceSearch,
+    P4SubmitSelection, P4SyncResult, RevisionOutput, WorkspaceSearch,
 };
 
 #[test]
@@ -147,7 +147,30 @@ fn isolated_perforce_workspace() {
     let notes = folder.join("notes.txt");
     let scopes = [folder.to_str().unwrap().to_owned()];
     offline_edit(&root, "art/notes.txt").unwrap();
+    std::fs::write(&notes, vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
+    let mut one_sided = P4CompareRequest {
+        path: "//depot/art/notes.txt".into(),
+        base: history::P4FileVersion::Revision {
+            depot_path: "//depot/art/notes.txt".into(),
+            revision: "0".into(),
+        },
+        head: history::P4FileVersion::Workspace,
+    };
+    for _ in 0..2 {
+        let error = compare_files(&connection, &one_sided, false).unwrap_err();
+        assert!(error.to_string().contains("2 MiB"));
+        std::mem::swap(&mut one_sided.base, &mut one_sided.head);
+    }
     std::fs::write(&notes, "edited while offline").unwrap();
+    let preview = opened_diff(&connection, "//depot/art/notes.txt", false).unwrap();
+    let P4OpenedDiff::Compared { diff, action, .. } = preview else {
+        panic!("expected an unopened workspace comparison");
+    };
+    assert!(action.is_empty());
+    assert!(diff
+        .lines
+        .iter()
+        .any(|line| line.kind == "add" && line.content == "edited while offline"));
     let review = preview_reconcile(&connection, &scopes, |_| {}).unwrap();
     assert_eq!(review.files.len(), 1);
     let item = &review.files[0];
@@ -182,6 +205,106 @@ fn isolated_perforce_workspace() {
     );
     check_partial_reconcile(&connection);
     jobs::isolated::check_jobs(&connection);
+    check_partial_submit(&connection);
+    shelves::check_shelf_submission(&connection);
+}
+
+#[cfg(test)]
+fn check_partial_submit(connection: &P4Connection) {
+    assert!(connection.port.starts_with("127.0.0.1:"));
+    assert_eq!(connection.root, std::env::var("P4RROT_TEST_ROOT").unwrap());
+    let id = new_change(connection, "Before selection").unwrap();
+    let paths = ["checked file.txt", "later.txt", "keep.txt"].map(|name| {
+        std::fs::write(std::path::Path::new(&connection.root).join(name), name).unwrap();
+        review::run(connection, &["add", "-c", &id, name]).unwrap();
+        format!("//depot/{name}")
+    });
+    let opened = |change: &str| {
+        refresh_pending(connection, |_| {})
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == change)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| (file.depot_path, file.action))
+            .unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    let numbered = |expected: &[String], consent| {
+        submit(
+            connection,
+            &id,
+            "Only checked",
+            None,
+            &P4SubmitSelection {
+                selected_paths: Some(paths[..1].to_vec()),
+                expected_paths: Some(expected.to_vec()),
+                expected_actions: vec!["add".into(); expected.len()],
+                move_unchecked_to_default: Some(consent),
+                ..Default::default()
+            },
+        )
+    };
+    let before = opened(&id);
+    assert_eq!(before.0.len(), 3);
+    assert!(numbered(&paths, false).is_err());
+    assert!(numbered(&paths[..2], true).is_err());
+    shelve(connection, &id, &paths[..1], None, false, None).unwrap();
+    let fingerprint = shelf_detail(connection, &id)
+        .unwrap()
+        .shelf_fingerprint
+        .unwrap();
+    assert!(matches!(
+        shelve(connection, &id, &paths[..2], Some(&fingerprint), true, None),
+        Err(crate::error::AppError::StaleReview(_))
+    ));
+    let shelf = shelf_detail(connection, &id).unwrap();
+    assert_eq!(shelf.files.len(), 1);
+    assert_eq!(shelf.files[0].depot_path, paths[0]);
+    shelve(connection, &id, &paths, Some(&fingerprint), true, None).unwrap();
+    let updated = shelf_detail(connection, &id).unwrap();
+    assert_eq!(updated.files.len(), 3);
+    assert!(numbered(&paths, true).is_err());
+    assert_eq!(opened(&id), before);
+    assert_eq!(
+        change_jobs(connection, &id).unwrap().description,
+        "Before selection"
+    );
+    let fingerprint = updated.shelf_fingerprint.unwrap();
+    delete_shelf(connection, &id, &fingerprint).unwrap();
+
+    numbered(&paths, true).unwrap();
+    let submitted_change = submitted(connection, "", "", 1, None)
+        .unwrap()
+        .changes
+        .remove(0);
+    let detail = describe(connection, &submitted_change.id).unwrap().change;
+    assert_eq!(detail.description.trim(), "Only checked");
+    assert_eq!(detail.files.len(), 1);
+    assert_eq!(detail.files[0].depot_path, paths[0]);
+
+    let (mut default, actions) = opened("default");
+    assert!(default.contains(&paths[1]));
+    assert!(default.contains(&paths[2]));
+    submit(
+        connection,
+        "default",
+        "One more",
+        None,
+        &P4SubmitSelection {
+            selected_paths: Some(paths[1..2].to_vec()),
+            expected_paths: Some(default.clone()),
+            expected_actions: actions,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    default.retain(|path| path != &paths[1]);
+    assert_eq!(opened("default").0, default);
+    assert_eq!(
+        review::run(connection, &["print", "-q", &paths[1]]).unwrap(),
+        "later.txt"
+    );
 }
 
 #[cfg(test)]
@@ -226,12 +349,16 @@ fn check_competing_edits(connection: &P4Connection) {
         }
     };
     check_revisions(1);
+    let preview = serde_json::to_value(opened_diff(connection, manual, false).unwrap()).unwrap();
+    assert_eq!(preview["baseRevision"], 1);
+    assert_eq!(preview["path"], manual);
     let synced = sync(connection, &[scope.into()], false, |_| {}).unwrap();
     assert!(!synced.output.failed);
     check_pending(true);
     let view = resolve_view(connection, manual, false).unwrap();
     assert_eq!(view.pending_resolves, 1);
     assert!(view.content && view.comparable && view.working_copy);
+    assert_eq!(view.incoming_spec, format!("{manual}#2"));
     assert!(!view.auto_mergeable);
     for (kind, text) in [("delete", "incoming"), ("add", "local")] {
         assert!(view
@@ -328,6 +455,11 @@ fn check_team_shelves(connection: &P4Connection) {
     assert_eq!(detail.files[0].depot_path, "//depot/art/notes.txt");
     assert_eq!(detail.files[0].action, "edit");
     assert!(detail.files[0].shelved);
+    let preview = serde_json::to_value(
+        shelf_diff(connection, &detail.files[0].depot_path, &remote, false).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(preview["baseRevision"], 1);
 }
 
 #[cfg(test)]

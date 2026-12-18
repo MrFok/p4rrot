@@ -63,6 +63,7 @@ import type {
   P4HistoryCursor,
   P4PathHistoryRequest,
   P4StreamOption,
+  SubmitSelection,
 } from "@/types/p4";
 
 import type { P4SpecActions } from "@/types/p4-specs";
@@ -124,10 +125,9 @@ interface P4ContextValue {
   refresh: (quiet?: boolean) => Promise<void>;
   selectChange: (id: string) => void;
   selectFile: (depotPath: string | null, shelved?: boolean, changeId?: string) => void;
-  submitSelected: () => Promise<void>;
   saveSelected: () => Promise<void>;
-  submitChange: (changeId: string, description: string, jobs?: P4JobEdit) => Promise<boolean>;
-  submitShelf: (changeId: string, description: string, jobs?: P4JobEdit) => Promise<boolean>;
+  submitChange: (changeId: string, description: string, jobs: P4JobEdit | undefined, selection: SubmitSelection) => Promise<boolean>;
+  submitShelf: (changeId: string, description: string, fingerprint: string, jobs?: P4JobEdit) => Promise<boolean>;
   saveChange: (changeId: string, description: string, jobs?: P4JobEdit) => Promise<boolean>;
   createChange: (description: string) => Promise<boolean>;
   deleteChange: (changeId: string) => Promise<boolean>;
@@ -155,9 +155,9 @@ interface P4ContextValue {
     shelf: boolean,
   ) => Promise<void>;
   revertPaths: (paths: string[], wipe?: string[]) => Promise<boolean>;
-  shelveFiles: (files: { change: string; path: string }[]) => Promise<boolean>;
-  shelveSelected: () => Promise<void>;
-  deleteSelectedShelf: () => Promise<void>;
+  shelveFiles: (files: { change: string; path: string }[], fingerprints?: ReadonlyMap<string, string>) => Promise<boolean>;
+  shelveSelected: (reviewed: P4Changelist) => Promise<void>;
+  deleteSelectedShelf: (change: string, fingerprint: string) => Promise<void>;
   manualResolveView: (path: string) => Promise<P4ManualResolve>;
   manualResolveExternal: (path: string, text: string, fingerprint: string) => Promise<string>;
   manualResolveApply: (path: string, text: string, fingerprint: string) => Promise<void>;
@@ -726,7 +726,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [reloadPending]);
 
-  const submitChange = useCallback(async (changeId: string, description: string, jobs?: P4JobEdit) => {
+  const submitChange = useCallback(async (changeId: string, description: string, jobs: P4JobEdit | undefined, selection: SubmitSelection) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
@@ -734,7 +734,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const id = beginActivity(t("p4.submitting"), changeId);
     try {
       await guard(current.connection, () =>
-        p4Api.submit(current.connection, changeId, description, jobs),
+        p4Api.submit(current.connection, changeId, description, jobs, selection),
       );
       toast.success(t("p4.submitted"));
       await refreshAfterMutation(current, current.selectedChange === changeId ? "default" : undefined);
@@ -750,19 +750,26 @@ export function P4Provider({ children }: { children: ReactNode }) {
     }
   }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
 
-  const submitShelf = useCallback(async (changeId: string, description: string, jobs?: P4JobEdit) => {
+  const submitShelf = useCallback(async (changeId: string, description: string, fingerprint: string, jobs?: P4JobEdit) => {
     const current = sessionRef.current;
     if (!current || !description.trim()) return false;
     const release = lockMutation(current, t("p4.submittingChangelist"), "submit");
     if (!release) return false;
     const id = beginActivity(t("p4.submitting"), changeId);
     try {
-      await guard(current.connection, () => p4Api.submitShelf(current.connection, changeId, description, jobs));
+      await guard(current.connection, () => p4Api.submitShelf(current.connection, changeId, description, fingerprint, jobs));
       toast.success(t("p4.submitted"));
       await refreshAfterMutation(current, current.selectedChange === changeId ? "default" : undefined);
       return true;
-    } catch (caught) { await reloadPending(current).catch(() => {}); report(caught); return false; }
-    finally {endActivity(id);release();}
+    } catch (caught) {
+      await reloadPending(current).catch(() => {});
+      if (errorCode(caught) === "staleReview") toast.error(t("p4.shelfReview.stale"));
+      else report(caught);
+      return false;
+    } finally {
+      endActivity(id);
+      release();
+    }
   }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
 
   const saveChange = useCallback(async (changeId: string, description: string, jobs?: P4JobEdit) => {
@@ -790,11 +797,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       release();
     }
   }, [lockMutation, beginActivity, endActivity, guard, updateSession, refreshAfterMutation, report]);
-
-  const submitSelected = useCallback(async () => {
-    const current = sessionRef.current;
-    if (current) await submitChange(current.selectedChange, current.description);
-  }, [submitChange]);
 
   const saveSelected = useCallback(async () => {
     const current = sessionRef.current;
@@ -1174,17 +1176,19 @@ export function P4Provider({ children }: { children: ReactNode }) {
   );
 
   const shelveFiles = useCallback(
-    async (files: { change: string; path: string }[], confirmed: readonly string[] = []) => {
+    async (files: { change: string; path: string }[], fingerprints?: ReadonlyMap<string, string>) => {
       const current = sessionRef.current;
       const numbered = files.filter((file) => file.change !== "default");
       if (!current || numbered.length === 0) return false;
       const release = lockMutation(current, t("p4.shelving"));
       if (!release) return false;
       const id = beginActivity(t("p4.shelving"));
+      const completed: string[] = [];
       try {
         await guard(current.connection, async () => {
           for (const [change, paths] of groupPaths(numbered)) {
-            await p4Api.shelve(current.connection, change, paths, confirmed.includes(change));
+            await p4Api.shelve(current.connection, change, paths, fingerprints?.get(change));
+            completed.push(change);
           }
         });
         const skipped = files.length - numbered.length;
@@ -1192,52 +1196,60 @@ export function P4Provider({ children }: { children: ReactNode }) {
         await refreshAfterMutation(current, numbered[0]?.change);
         return true;
       } catch (caught) {
-        report(caught);
+        await reloadPending(current).catch(() => {});
+        if (completed.length) toast.info(t("p4.shelfReview.completed", { ids: completed.join(", ") }));
+        if (errorCode(caught) === "staleReview") toast.error(t("p4.shelfReview.changed"));
+        else report(caught);
         return false;
       } finally {
         endActivity(id);
         release();
       }
     },
-    [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, report],
+    [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report],
   );
 
-  const shelveSelected = useCallback(async (changeId?: string, force = false) => {
+  const shelveSelected = useCallback(async (reviewed: P4Changelist) => {
     const current = sessionRef.current;
     if (!current) return;
-    const change = changeId ?? current.selectedChange;
+    const change = reviewed.id;
+    const paths = reviewed.files.filter(file => !file.shelved).map(file => file.depotPath);
     const release = lockMutation(current, t("p4.shelving"));
     if (!release) return;
     const id = beginActivity(t("p4.shelving"), change);
     try {
-      await guard(current.connection, () => p4Api.shelve(current.connection, change, undefined, force));
+      await guard(current.connection, () => p4Api.shelve(current.connection, change, paths, reviewed.shelfFingerprint, true, reviewed.stream ?? null));
       toast.success(t("p4.shelved"));
       await refreshAfterMutation(current, change);
     } catch (caught) {
-      report(caught);
+      await reloadPending(current).catch(() => {});
+      if (errorCode(caught) === "staleReview") toast.error(t("p4.shelveReview.stale"));
+      else report(caught);
     } finally {
       endActivity(id);
       release();
     }
-  }, [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, report]);
+  }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
 
-  const deleteSelectedShelf = useCallback(async () => {
+  const deleteSelectedShelf = useCallback(async (change: string, fingerprint: string) => {
     const current = sessionRef.current;
-    if (!current) return;
+    if (!current || current.selectedChange !== change) return;
     const release = lockMutation(current, t("p4.deletingShelf"));
     if (!release) return;
     const id = beginActivity(t("p4.deletingShelf"), current.selectedChange);
     try {
-      await guard(current.connection, () => p4Api.deleteShelf(current.connection, current.selectedChange));
+      await guard(current.connection, () => p4Api.deleteShelf(current.connection, change, fingerprint));
       toast.success(t("p4.shelfDeleted"));
       await refreshAfterMutation(current, current.selectedChange);
     } catch (caught) {
-      report(caught);
+      await reloadPending(current).catch(() => {});
+      if (errorCode(caught) === "staleReview") toast.error(t("p4.shelfReview.changed"));
+      else report(caught);
     } finally {
       endActivity(id);
       release();
     }
-  }, [lockMutation, beginActivity, endActivity, guard, refreshAfterMutation, report]);
+  }, [lockMutation, beginActivity, endActivity, guard, reloadPending, refreshAfterMutation, report]);
 
   const resolveView = useCallback(
     async (path: string) => {
@@ -1867,7 +1879,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       refresh,
       selectChange,
       selectFile,
-      submitSelected,
       saveSelected,
       submitChange,
       submitShelf,
@@ -2039,7 +2050,6 @@ export function P4Provider({ children }: { children: ReactNode }) {
       setSubmittedFilter,
       setView,
       shelveSelected,
-      submitSelected,
       submitChange,
       submitShelf,
       submittedError,

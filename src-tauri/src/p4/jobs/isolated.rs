@@ -1,5 +1,7 @@
 use super::*;
-use crate::p4::{cli::run_p4_ok, new_change, save_change, submit, workspace::env_for};
+use crate::p4::{
+    cli::run_p4_ok, new_change, save_change, submit, workspace::env_for, P4SubmitSelection,
+};
 
 pub(in crate::p4) fn check_jobs(connection: &P4Connection) {
     assert!(connection.port.starts_with("127.0.0.1:"));
@@ -19,6 +21,14 @@ pub(in crate::p4) fn check_jobs(connection: &P4Connection) {
     let path = std::path::Path::new(&connection.root).join("job-fixture.txt");
     std::fs::write(&path, "test\n").unwrap();
     run(connection, &["add", "-c", &id, "job-fixture.txt"]).unwrap();
+    let files = vec!["//depot/job-fixture.txt".to_owned()];
+    let selection = P4SubmitSelection {
+        selected_paths: Some(files.clone()),
+        expected_paths: Some(files),
+        expected_actions: vec!["add".into()],
+        expected_stream: None,
+        move_unchecked_to_default: None,
+    };
     let read = || change_jobs(connection, &id).unwrap();
     let initial = read();
     assert_eq!(initial.default_status.as_deref(), Some("closed"));
@@ -42,7 +52,7 @@ pub(in crate::p4) fn check_jobs(connection: &P4Connection) {
     assert_eq!(saved.description, "Linked");
     assert_eq!(status(), "open");
     assert!(matches!(
-        submit(connection, &id, "Stale", Some(&edit)),
+        submit(connection, &id, "Stale", Some(&edit), &selection),
         Err(AppError::StaleReview(_))
     ));
     assert_eq!(read().description, "Linked");
@@ -61,6 +71,12 @@ pub(in crate::p4) fn check_jobs(connection: &P4Connection) {
     assert!(save_change(connection, &id, "Missing job", Some(&edit)).is_err());
     assert_eq!(read().description, "Removed");
     edit.links[0].id = issue.into();
-    submit(connection, &id, "Submitted", Some(&edit)).unwrap();
+    submit(connection, &id, "Submitted", Some(&edit), &selection).unwrap();
     assert_eq!(status(), "suspended");
+    let ids = job_changes(connection, issue).unwrap();
+    let linked = submitted_jobs(connection, &ids[0]).unwrap();
+    assert_eq!(linked.jobs.len(), 1);
+    assert_eq!(linked.jobs[0].id, issue);
+    assert_eq!(linked.jobs[0].description, "Synthetic link");
+    assert_eq!(linked.jobs[0].status, "suspended");
 }

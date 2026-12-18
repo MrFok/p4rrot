@@ -9,6 +9,12 @@ export const P4_STREAM_SPEC_STALE = "The stream definition changed. Reload it be
 export type P4OperationKind = "integrate" | "undo";
 
 const operationErrors: Record<string, string> = {
+  "Select files from the current changelist and try again.": "partialSubmit.invalid",
+  "The changelist changed. Refresh it and review the selected files again.": "partialSubmit.changed",
+  "The changelist's stream changed. Refresh and review the changelist before submitting.": "submitSelection.streamChanged",
+  "Confirm moving unchecked files to the default changelist before submitting.": "partialSubmit.consent",
+  "Cannot submit opened files while the changelist has a shelf.": "partialSubmit.shelf",
+  "Submit the whole changelist when it includes moves or a stream definition.": "partialSubmit.unsupported",
   "Choose at least one cleanup action.": "cleanAction",
   "Cleanup requires file and folder names without wildcards or control characters.": "cleanPath",
   "Cleanup supports regular workspace files only.": "cleanRegular",
