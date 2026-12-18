@@ -10,24 +10,53 @@ use std::sync::{
 const PAGE_SIZE: usize = 200;
 const ENTRIES_PER_SCAN: usize = 1024;
 
+fn append_search_key(key: &mut String, text: &str) {
+    if text.is_ascii() {
+        let start = key.len();
+        key.push_str(text);
+        key[start..].make_ascii_lowercase();
+    } else {
+        // A substring may end at a sigma that is medial in the full filename.
+        key.extend(text.chars().flat_map(char::to_lowercase).map(|c| match c {
+            'ς' => 'σ',
+            _ => c,
+        }));
+    }
+}
+
 pub(super) struct Walker {
     root: Option<PathBuf>,
     directories: VecDeque<PathBuf>,
     current: Option<fs::ReadDir>,
     query: String,
     relative_to: Option<PathBuf>,
+    candidate: String,
+    prefix_len: usize,
 }
 
 impl Walker {
     pub(super) fn new(root: PathBuf, query: &str) -> Self {
-        let query = query.trim().replace('\\', "/").to_lowercase();
+        let mut needle = String::new();
+        append_search_key(&mut needle, &query.trim().replace('\\', "/"));
         Self {
-            relative_to: query.contains('/').then(|| root.clone()),
+            relative_to: needle.contains('/').then(|| root.clone()),
             root: Some(root),
             directories: VecDeque::new(),
             current: None,
-            query,
+            query: needle,
+            candidate: String::new(),
+            prefix_len: 0,
         }
+    }
+
+    fn matches(&mut self, name: &str) -> bool {
+        self.candidate.truncate(self.prefix_len);
+        if cfg!(unix) && self.relative_to.is_some() && name.contains('\\') {
+            append_search_key(&mut self.candidate, &name.replace('\\', "/"));
+        } else {
+            append_search_key(&mut self.candidate, name);
+        }
+        self.candidate.contains(&self.query)
     }
 
     pub(super) fn page(&mut self, cancelled: &AtomicBool) -> AppResult<(Vec<P4DirEntry>, bool)> {
@@ -50,6 +79,18 @@ impl Walker {
                     return Ok((hits, false));
                 };
                 if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+                    if let Some(root) = &self.relative_to {
+                        let Ok(relative) = dir.strip_prefix(root) else {
+                            continue;
+                        };
+                        self.candidate.clear();
+                        append_search_key(
+                            &mut self.candidate,
+                            &relative.to_string_lossy().replace('\\', "/"),
+                        );
+                        self.candidate.push('/');
+                        self.prefix_len = self.candidate.len();
+                    }
                     self.current = fs::read_dir(dir).ok();
                 }
                 continue;
@@ -68,21 +109,12 @@ impl Walker {
             if kind.is_symlink() {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
             if kind.is_dir() && !generated_dir(&name) {
                 self.directories.push_back(entry.path());
             }
-            let matches = match &self.relative_to {
-                Some(root) => entry.path().strip_prefix(root).is_ok_and(|relative| {
-                    relative
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                        .to_lowercase()
-                        .contains(&self.query)
-                }),
-                None => name.to_lowercase().contains(&self.query),
-            };
-            if matches {
+            if self.matches(&name) {
                 let mut hit = plain_dir(&name, &entry.path());
                 hit.dir = kind.is_dir();
                 hits.push(hit);

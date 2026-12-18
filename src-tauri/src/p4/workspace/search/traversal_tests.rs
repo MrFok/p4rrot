@@ -151,6 +151,50 @@ fn manifest_matches_exact_paths_and_parents() {
 }
 
 #[test]
+fn unicode_substrings_match_across_word_and_directory_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("ΦΩΣ").join("模型");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("ΚΟΣΜΟΣ-İ.bin");
+    fs::write(&path, []).unwrap();
+
+    for query in ["ΚΟΣ", "κοσμοσ", "κοσμος", "i\u{307}.bin", r"ωσ\模型/κοσ"] {
+        let (hits, more) = Walker::new(root.path().into(), query)
+            .page(&false.into())
+            .unwrap();
+        assert!(!more);
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(Path::new(&hits[0].path), path);
+    }
+}
+
+#[test]
+fn path_matches_keep_the_directory_across_pages_and_reset_for_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("Region").join("Models");
+    let sibling = root.path().join("Other").join("Models");
+    fs::create_dir_all(&directory).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(sibling.join("asset.bin"), []).unwrap();
+    let mut remaining = BTreeSet::new();
+    for index in 0..=PAGE_SIZE {
+        let path = directory.join(format!("asset-{index}.bin"));
+        fs::write(&path, []).unwrap();
+        remaining.insert(path);
+    }
+
+    let mut walk = Walker::new(root.path().into(), r" GION\Models/ ");
+    for (count, expected_more) in [(PAGE_SIZE, true), (1, false)] {
+        let (hits, more) = walk.page(&false.into()).unwrap();
+        assert_eq!((hits.len(), more), (count, expected_more));
+        for hit in hits {
+            assert!(remaining.remove(Path::new(&hit.path)));
+        }
+    }
+    assert!(remaining.is_empty());
+}
+
+#[test]
 fn closing_a_full_page_cursor_cancels_the_next_request() {
     let manifest = Manifest::create(PAGE_SIZE + 1);
     let search = Arc::new(manifest.search("asset"));
