@@ -10,7 +10,7 @@ import { ShelfToggle } from "./p4-pending-shelf";
 import { offlineWorkspace } from "@/lib/p4-workspace-scan";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
 import { useHistoryCache } from "./p4-tree-cache";
-import { PendingColumns } from "./pending-columns";
+import { ChangelistColumns } from "./changelist-columns";
 import { filterPendingChanges } from "@/lib/p4-pending-filter";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/i18n";
@@ -80,7 +80,7 @@ export function OfflineHistory({ root, hidden, onTogglePreview, onFile }: {
         <DatabaseIcon className={saved ? "text-status-warning" : "text-muted-foreground"} />
       </Button>} />
     <div ref={setViewport} className="min-h-0 flex-1 scroll-pt-7 overflow-auto px-1 pb-1">
-      <PendingColumns>
+      <ChangelistColumns view={history ? "submitted" : "pending"} expandable>
         {!rows?.length && <p className="p-3 text-sm text-muted-foreground">{t(needle ? "p4.noCachedMatches" : "p4.noCache")}</p>}
         <div role="list" className="pt-1">
           {rows?.map(change => {
@@ -137,7 +137,7 @@ export function OfflineHistory({ root, hidden, onTogglePreview, onFile }: {
             </div>;
           })}
         </div>
-      </PendingColumns>
+      </ChangelistColumns>
     </div>
   </section>;
 }

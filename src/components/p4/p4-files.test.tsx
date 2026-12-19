@@ -19,6 +19,7 @@ const actions=vi.hoisted(()=>({fileAction:vi.fn(),listDir:vi.fn(),listDepot:vi.f
 const prefs = { ...defaultPrefs, panelLayouts: { ...defaultPrefs.panelLayouts, p4Files: { "p4-tree": 32, "p4-file-main": 68 } } };
 const updatePanelLayout = vi.fn();
 const navigation = vi.hoisted(() => ({
+  offline: false, disconnected: false,
   sync: vi.fn(),
   locate: vi.fn(),
   pending: [{ id: "123", files: [
@@ -59,6 +60,8 @@ function entry(name:string,dir=false,ignored=false):P4DirEntry {return {name:nam
 function rows(path:string) {return [...container.querySelectorAll<HTMLButtonElement>('button[data-tree-path]')].filter(row=>row.dataset.treePath===path);}
 async function render(visible = true) {await act(async()=>root.render(<TooltipProvider><P4TreeCacheProvider>{visible && <P4Files onJump={navigation.onJump}/>}</P4TreeCacheProvider></TooltipProvider>));}
 beforeEach(()=>{
+  navigation.offline = false;
+  navigation.disconnected = false;
   prefs.p4TreeOrder = defaultPrefs.p4TreeOrder;
   vi.stubGlobal("ResizeObserver",class {observe(){} unobserve(){} disconnect(){}});
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();actions.epoch=0;actions.connection={...actions.connection,root:"/workspace",client:`client-${++sequence}`};
@@ -69,7 +72,8 @@ beforeEach(()=>{
 });
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();});
 
-function treeSearch() {
+async function treeSearch() {
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Search files"]')?.click());
   const input = container.querySelector<HTMLInputElement>("input")!;
   return {
     input,
@@ -82,6 +86,37 @@ function treeSearch() {
     }),
   };
 }
+
+it("opens search on demand and cancels a pending read when closed", async () => {
+  vi.useFakeTimers();
+  await render();
+  expect(container.querySelector("input")).toBeNull();
+  const { input, type, press } = await treeSearch();
+  expect(document.activeElement).toBe(input);
+  expect(container.querySelector('[aria-label="File tree"]')).toBeNull();
+  await type("main");
+  await press("Escape");
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(container.querySelector("input")).toBeNull();
+  expect(document.activeElement).toBe(container.querySelector('[aria-label="Search files"]'));
+  expect(actions.search).not.toHaveBeenCalled();
+});
+
+it("restores the tree on demand or for a changelist jump without hiding both panels", async () => {
+  await render();
+  const toggle = async (label: string) => act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  await toggle("Hide preview");
+  await toggle("Hide file tree");
+  expect(container.querySelector("#p4-tree")?.hasAttribute("hidden")).toBe(true);
+  expect(container.querySelector("#p4-file-main")?.hasAttribute("hidden")).toBe(false);
+  await restart();
+  await toggle("Show file tree");
+  expect(container.querySelector('[aria-label="Show preview"]')).not.toBeNull();
+  await toggle("Hide file tree");
+  await act(async () => requestWorkspaceAction("jump"));
+  expect(container.querySelector("#p4-tree")?.hasAttribute("hidden")).toBe(false);
+  expect(container.querySelector<HTMLInputElement>("input")?.value).toBe("#");
+});
 
 function renderTreeWithToolbar() {
   return act(async () => root.render(<TooltipProvider><SyncSelectionProvider>
@@ -107,7 +142,7 @@ it("only enables toolbar Get Latest for the active file or recursive folder", as
   await act(async () => rows("//project")[0].click());
   await act(async () => sync().click());
   expect(navigation.sync).toHaveBeenLastCalledWith(["//project/..."]);
-  await treeSearch().type("other");
+  await (await treeSearch()).type("other");
   expect(sync().disabled).toBe(true);
   expect(navigation.sync).toHaveBeenCalledTimes(3);
 });
@@ -131,7 +166,7 @@ it("filters numbers and paths, then jumps to a loaded change only on explicit En
   vi.useFakeTimers();
   actions.search.mockResolvedValue({ hits: [entry("123.txt")], truncated: false, scope: "" });
   await render();
-  const { input, type, press } = treeSearch();
+  const { input, type, press } = await treeSearch();
   await type("123");
   await press("Enter");
   await act(async () => vi.advanceTimersByTimeAsync(250));
@@ -159,7 +194,7 @@ it("focuses Depot search from the palette and only opens an exact submitted resu
   vi.useFakeTimers();
   await render();
   await act(async () => showTree("depot"));
-  const { input, type, press } = treeSearch();
+  const { input, type, press } = await treeSearch();
   await act(async () => requestWorkspaceAction("jump"));
   await act(async () => vi.advanceTimersByTimeAsync(500));
   expect(document.activeElement).toBe(input);
@@ -185,7 +220,7 @@ it("focuses Depot search from the palette and only opens an exact submitted resu
 
 it("ignores an outstanding lookup after editing the search or leaving the workspace", async () => {
   await render();
-  const { type, press } = treeSearch();
+  const { type, press } = await treeSearch();
   for (const cancel of [() => type("other"), () => render(false)]) {
     let finish!: () => void;
     navigation.searchSubmitted.mockReturnValueOnce(new Promise(resolve => {
@@ -263,7 +298,7 @@ it("keeps concurrent edit and stale states in search, then refreshes the active 
   actions.search.mockResolvedValueOnce({ hits: [hit], truncated: false, scope: "" })
     .mockResolvedValueOnce({ hits: [{ ...hit, status: "edit", haveRev: 8 }], truncated: false, scope: "" });
   await render();
-  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
+  const input = (await treeSearch()).input;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "result");
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -431,7 +466,7 @@ it.each([false,true])("keeps containers of versioned files visible (Windows: %s)
 
 it("keeps ignored directories, files, and exclusions distinct in filtered results",async()=>{
   vi.useFakeTimers();actions.search.mockResolvedValue({hits:[entry("cache",true,true),entry("cache/output.tmp",false,true),entry("cache/keep.txt")],truncated:false,scope:""});
-  await render();const input=container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
+  await render();const input=(await treeSearch()).input;
   await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"cache");input.dispatchEvent(new Event("input",{bubbles:true}));});
   await act(async()=>vi.advanceTimersByTimeAsync(250));
   expect(rows("/workspace/cache").at(-1)!.classList.contains("text-muted-foreground")).toBe(true);
@@ -448,7 +483,7 @@ it("shows names before status arrives and discards results after a query change"
     return new Promise<P4FileSearch>(resolve => { finish = resolve; });
   }).mockResolvedValueOnce(page("second-hit"));
   await render();
-  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
+  const input = (await treeSearch()).input;
   async function query(term: string) {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, term);
@@ -567,7 +602,7 @@ it("keeps filtered matches below the workspace root", async () => {
   vi.useFakeTimers();
   actions.search.mockResolvedValue({ hits: [entry("cache", true), entry("cache/output.tmp")], truncated: false, scope: "" });
   await render();
-  const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter files"]')!;
+  const input = (await treeSearch()).input;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "cache");
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -633,6 +668,154 @@ async function restart() {
 function arrow(label: string) {
   return act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!.click());
 }
+
+function mappedFolders() {
+  const local = "/workspace/code";
+  const depot = "//Assets/Main/Sources";
+  const nested = { local: local + "/ui", depot: depot + "/Widgets" };
+  const mapping = { local, depot };
+  const item = (path: string, dir = true) => ({ ...entry(path, dir), path });
+  actions.listDir.mockImplementation(async path => !path ? [entry("code", true)]
+    : path === "code" ? [entry("code/ui", true)] : [entry("code/ui/view.ts")]);
+  actions.listDepot.mockImplementation(async path => {
+    if (!path) return [item("//Assets")];
+    if (path === "//Assets") return [item("//Assets/Main")];
+    if (path === "//Assets/Main") return [item(depot)];
+    if (path === depot) return [item(nested.depot)];
+    return [item(nested.depot + "/view.ts", false)];
+  });
+  navigation.locate.mockImplementation(async (_, spec: string) => {
+    for (const pair of [mapping, nested]) {
+      if (spec === pair.local + "/..." || spec === pair.depot + "/...") return pair;
+    }
+    throw new Error("Not mapped");
+  });
+  return { mapping, nested };
+}
+
+it("mirrors nested mapped toggles both ways, restoring the other tree before its first visit", async () => {
+  const { mapping, nested } = mappedFolders();
+  await render();
+  await arrow("Expand code");
+  await arrow("Expand ui");
+  expect(actions.listDepot).not.toHaveBeenCalled();
+  await restart();
+  await act(async () => showTree("depot"));
+  expect(rows(nested.depot + "/view.ts")).toHaveLength(1);
+  expect(navigation.locate).toHaveBeenCalledTimes(2);
+  await arrow("Collapse Widgets");
+  await act(async () => showTree("workspace"));
+  expect(rows(nested.local + "/view.ts")).toHaveLength(0);
+  expect(rows(nested.local)).toHaveLength(1);
+  await act(async () => showTree("depot"));
+  await arrow("Expand Widgets");
+  await restart();
+  expect(rows(nested.local + "/view.ts")).toHaveLength(1);
+  await arrow("Collapse code");
+  await restart();
+  await act(async () => showTree("depot"));
+  expect(rows(mapping.depot)).toHaveLength(1);
+  expect(rows(nested.depot)).toHaveLength(0);
+  await arrow("Expand Sources");
+  await act(async () => showTree("workspace"));
+  expect(rows(nested.local + "/view.ts")).toHaveLength(1);
+});
+
+it("opens local ancestors from a nested depot mapping without guessing unmapped parents", async () => {
+  const { nested } = mappedFolders();
+  await render();
+  await act(async () => showTree("depot"));
+  await arrow("Expand Assets");
+  await arrow("Expand Main");
+  navigation.locate.mockRejectedValueOnce(new Error("Ambiguous"));
+  await arrow("Expand Sources");
+  await act(async () => showTree("workspace"));
+  expect(rows(nested.local)).toHaveLength(0);
+  await act(async () => showTree("depot"));
+  await arrow("Expand Widgets");
+  await act(async () => showTree("workspace"));
+  expect(rows(nested.local + "/view.ts")).toHaveLength(1);
+});
+
+it("drops late directory results after a collapse, refresh, client change or unmount", async () => {
+  const { mapping } = mappedFolders();
+  await render();
+  for (const action of ["collapse", "refresh", "client", "unmount"]) {
+    let finish!: () => void;
+    navigation.locate.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(mapping); }));
+    await arrow("Expand code");
+    if (action === "collapse") await arrow("Collapse code");
+    if (action === "refresh") {
+      actions.epoch++;
+      await render();
+    }
+    if (action === "client") {
+      actions.connection = { ...actions.connection, client: "other-mapping-client" };
+      await render();
+    }
+    if (action === "unmount") await restart();
+    await act(async () => finish());
+    await act(async () => showTree("depot"));
+    expect(rows("//Assets/Main")).toHaveLength(0);
+    await act(async () => showTree("workspace"));
+    if (container.querySelector('[aria-label="Collapse code"]')) await arrow("Collapse code");
+  }
+});
+
+it.each(["offline", "disconnected"] as const)("never locates while %s and ignores an earlier directory result", async state => {
+  const { mapping } = mappedFolders();
+  let finish!: () => void;
+  navigation.locate.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(mapping); }));
+  await render();
+  await arrow("Expand code");
+  navigation[state] = true;
+  await render();
+  navigation.locate.mockClear();
+  await arrow("Expand ui");
+  await clickFile("/workspace/code/ui/view.ts", { ctrlKey: true });
+  await act(async () => revealFile("//Assets/Main/file.ts"));
+  await act(async () => finish());
+  await act(async () => showTree("depot"));
+  expect(rows("//Assets/Main")).toHaveLength(0);
+  await arrow("Expand Assets");
+  await arrow("Collapse Assets");
+  expect(navigation.locate).not.toHaveBeenCalled();
+});
+
+it("keeps both sibling expansions when their mappings finish in reverse order", async () => {
+  const { mapping } = mappedFolders();
+  actions.listDir.mockImplementation(async dir => dir ? [] : [entry("code", true), entry("tests", true)]);
+  const other = { local: "/workspace/tests", depot: "//Assets/Main/Tests" };
+  const listing = actions.listDepot.getMockImplementation()!;
+  actions.listDepot.mockImplementation(async path => path === "//Assets/Main"
+    ? [...await listing(path), { ...entry("Tests", true), path: other.depot }] : listing(path));
+  let finish!: () => void;
+  navigation.locate.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(mapping); }))
+    .mockResolvedValueOnce(other);
+  await render();
+  await arrow("Expand code");
+  await arrow("Expand tests");
+  await act(async () => finish());
+  await act(async () => showTree("depot"));
+  expect(actions.listDepot).toHaveBeenCalledWith(mapping.depot);
+  expect(actions.listDepot).toHaveBeenCalledWith(other.depot);
+});
+
+it("honors a newer collapse on the opposite side while mapping a child", async () => {
+  const { nested } = mappedFolders();
+  await render();
+  await arrow("Expand code");
+  let finish!: () => void;
+  navigation.locate.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(nested); }));
+  await arrow("Expand ui");
+  await act(async () => showTree("depot"));
+  await arrow("Collapse Main");
+  await act(async () => finish());
+  expect(rows(nested.depot)).toHaveLength(0);
+  await restart();
+  await act(async () => showTree("depot"));
+  expect(rows(nested.depot)).toHaveLength(0);
+});
 
 it("restores roots and descendants independently and reads only visible verified branches", async () => {
   actions.listDir.mockImplementation(async path => !path ? [entry("src", true)]
@@ -767,6 +950,22 @@ it("maps one Ctrl-click to both trees and ignores a late reveal after another se
   expect(rows(local)[0].getAttribute("aria-pressed")).toBe("false");
 });
 
+it("opens the selected tree file from Pending only on explicit Ctrl+D", async () => {
+  function show(view: string) {
+    root.render(<TooltipProvider><P4TreeCacheProvider>
+      <P4Files>{view === "pending" ? <button>Pending</button> : null}</P4Files>
+    </P4TreeCacheProvider></TooltipProvider>);
+  }
+  navigation.setView.mockImplementation(show);
+  await act(async () => show("pending"));
+  const path = "/workspace/output.tmp";
+  await clickFile(path);
+  expect(navigation.setView).not.toHaveBeenCalled();
+  await diffShortcut();
+  expect(navigation.setView).toHaveBeenCalledExactlyOnceWith("workspace");
+  expect(JSON.parse(stack()!.dataset.stack!)).toEqual([{ kind: "opened", path }]);
+});
+
 it("opens files in the default app and leaves Ctrl+D for the built-in diff", async () => {
   const editor = vi.spyOn(gitApi, "openInEditor").mockResolvedValue(undefined);
   await render();
@@ -836,18 +1035,77 @@ it("discards the stack on leaving Workspace and the selection on changing connec
   expect(container.querySelector("[data-file-view]")).toBeNull();
 });
 
+it("aborts only superseded Depot reads and ignores late hits after selecting another file", async () => {
+  vi.useFakeTimers();
+  let finish!: (result: P4FileSearch) => void;
+  const path = "//depot/new.ts";
+  navigation.searchDepot.mockReturnValueOnce(new Promise<P4FileSearch>(resolve => { finish = resolve; })).mockResolvedValueOnce({
+    hits: [{ ...entry("new.ts"), path }], scope: "", truncated: false,
+  });
+  await render();
+  await act(async () => showTree("depot"));
+  const { type } = await treeSearch();
+  await type("old");
+  await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+  const first = navigation.searchDepot.mock.calls[0][2] as AbortSignal;
+  await type("old ");
+  expect(actions.cancel).not.toHaveBeenCalled();
+  expect(first.aborted).toBe(false);
+  await type("new");
+  expect(first.aborted).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+  const second = navigation.searchDepot.mock.calls[1][2] as AbortSignal;
+  await act(async () => rows(path)[0].click());
+  await act(async () => finish({ hits: [{ ...entry("old.ts"), path: "//depot/old.ts" }], scope: "", truncated: false }));
+  expect(rows(path)[0].getAttribute("aria-pressed")).toBe("true");
+  expect(rows("//depot/old.ts")).toHaveLength(0);
+  expect(second.aborted).toBe(false);
+  expect(actions.cancel).not.toHaveBeenCalled();
+});
+
+it("stops Depot reads on refresh, connection change, leaving Depot and unmount", async () => {
+  vi.useFakeTimers();
+  navigation.searchDepot.mockImplementation(() => new Promise(() => {}));
+  await render();
+  await act(async () => showTree("depot"));
+  await (await treeSearch()).type("file");
+  async function activeRead() {
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    const signal = navigation.searchDepot.mock.calls.at(-1)![2] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    return signal;
+  }
+  const first = await activeRead();
+  actions.epoch++;
+  await render();
+  expect(first.aborted).toBe(true);
+  const refreshed = await activeRead();
+  actions.connection = { ...actions.connection, client: "other" };
+  await render();
+  expect(refreshed.aborted).toBe(true);
+  const switched = await activeRead();
+  await act(async () => showTree("workspace"));
+  expect(switched.aborted).toBe(true);
+  await act(async () => showTree("depot"));
+  await (await treeSearch()).type("file");
+  const last = await activeRead();
+  await render(false);
+  expect(last.aborted).toBe(true);
+  expect(actions.cancel).not.toHaveBeenCalled();
+});
+
 it("routes Ctrl+D to filtered Depot files and discards the stack when the search changes", async () => {
   vi.useFakeTimers();
   const path = "//depot/main.ts";
   navigation.searchDepot.mockResolvedValue({ hits: [{ ...entry("main.ts"), path }], scope: "", truncated: false });
   await render();
   await act(async () => showTree("depot"));
-  await treeSearch().type("main");
+  await (await treeSearch()).type("main");
   await act(async () => vi.advanceTimersByTimeAsync(500));
   await clickFile(path);
   await diffShortcut();
   expect(JSON.parse(stack()!.dataset.stack!)).toEqual([{ kind: "opened", path }]);
-  await treeSearch().type("");
+  await (await treeSearch()).type("");
   expect(stack()).toBeNull();
 });
 

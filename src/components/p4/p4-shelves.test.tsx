@@ -44,6 +44,7 @@ async function field(selector:string,value:string,select=false) {
 }
 async function toggle(path:string) {await act(async () => (document.querySelector(`[role="checkbox"][aria-label="${path}"]`) as HTMLButtonElement).click());}
 beforeEach(() => {
+  localStorage.clear();
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});setLanguagePreference("en");vi.resetAllMocks();
   vi.spyOn(p4Api, "submittedJobs").mockResolvedValue({ jobs: [], more: false });
   calls.listShelves.mockResolvedValue({changes:[shelf],hasMore:false,scannedThrough:null});calls.shelfDetail.mockResolvedValue(shelf);calls.shelfDiff.mockResolvedValue(null);calls.listUsers.mockResolvedValue(["alice"]);calls.listClients.mockResolvedValue(["main"]);calls.previewUnshelve.mockResolvedValue(preview);calls.restoreShelf.mockResolvedValue(undefined);
@@ -213,6 +214,28 @@ it("retries a failed submitted revision for the same file", async () => {
   expect(container.textContent).not.toContain("Revision failed");
 });
 
+it("keeps Change, User and Description aligned and remembers independent column widths", async () => {
+  const history = () => act(async () => root.render(<TooltipProvider><P4Submitted history={submittedModel} /></TooltipProvider>));
+  function columns() {
+    const handle = container.querySelector<HTMLElement>('[aria-label="Resize User column"]')!;
+    const header = handle.parentElement!.parentElement!;
+    const row = [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Improve settings"))!;
+    expect(header.textContent).toMatch(/^ChangeUserDescription/);
+    expect(header.style.gridTemplateColumns).toBeTruthy();
+    expect(row.style.gridTemplateColumns).toBe(header.style.gridTemplateColumns);
+    expect(row.textContent!.indexOf(shelf.user)).toBeLessThan(row.textContent!.indexOf("Improve settings"));
+    return { handle, table: header.parentElement! };
+  }
+  await history();
+  const { handle, table } = columns();
+  await act(async () => { handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+  expect(table.style.getPropertyValue("--user-width")).toBe("40px");
+  await render();
+  expect(columns().table.style.getPropertyValue("--user-width")).toBe("");
+  await history();
+  expect(columns().table.style.getPropertyValue("--user-width")).toBe("40px");
+});
+
 it("renders submitted authors without a Git workspace", async () => {
   const change = { ...shelf, status: "submitted" as const, shelved: false, files: [] };
   await act(async () => root.render(<TooltipProvider><P4Submitted history={{
@@ -230,6 +253,83 @@ it("renders team shelf authors without a Git workspace", async () => {
   expect(row?.textContent).toContain(shelf.user);
 });
 
+async function togglePreview(id: string, hide: boolean) {
+  const control = container.querySelector<HTMLButtonElement>(`button[aria-controls="${id}"]`)!;
+  expect(control.getAttribute("aria-label")).toBe(hide ? "Hide preview" : "Show preview");
+  const panel = document.getElementById(id)!;
+  await act(async () => control.click());
+  expect(document.getElementById(id)).toBe(panel);
+  expect(panel.hidden).toBe(hide);
+  expect(control.getAttribute("aria-expanded")).toBe(String(!hide));
+}
+
+it("defers hidden History selection until the preview reopens and leaves stacked history visible", async () => {
+  const next = { ...shelf, id: "121", description: "Second change" };
+  const history = { ...submittedModel, selectedSubmitted: null, submittedDetail: null };
+  const show = (submitted: P4Changelist[], stacked = false) => act(async () => root.render(
+    <TooltipProvider><P4Submitted layout={stacked ? "stacked" : "columns"} history={{ ...history, submitted }} /></TooltipProvider>
+  ));
+  await show([]);
+  await togglePreview("p4-submitted-main", true);
+  await act(async () => root.render(null));
+  await show([shelf, next]);
+  expect(document.getElementById("p4-submitted-main")!.hidden).toBe(true);
+  const row = [...container.querySelectorAll("button")].find(node => node.textContent?.includes(next.description))!;
+  await act(async () => row.click());
+  expect(row.getAttribute("aria-current")).toBe("true");
+  expect(history.selectSubmitted).not.toHaveBeenCalled();
+  expect(p4Api.submittedJobs).not.toHaveBeenCalled();
+  await togglePreview("p4-submitted-main", false);
+  expect(history.selectSubmitted).toHaveBeenCalledExactlyOnceWith(next.id);
+  await togglePreview("p4-submitted-main", true);
+  await show([], true);
+  expect(document.getElementById("p4-submitted-main")!.hidden).toBe(false);
+  expect(container.querySelector('[aria-controls="p4-submitted-main"]')).toBeNull();
+});
+
+it("restores the History file and loaded diff without rereading it", async () => {
+  calls.revisionDiff.mockResolvedValue(null);
+  await act(async () => root.render(<TooltipProvider><P4Submitted /></TooltipProvider>));
+  await click("theme.ts#1");
+  await togglePreview("p4-submitted-main", true);
+  await togglePreview("p4-submitted-main", false);
+  expect(button("theme.ts#1").getAttribute("aria-current")).toBe("true");
+  expect(calls.revisionDiff).toHaveBeenCalledExactlyOnceWith("//depot/theme.ts", "1");
+  expect(submittedModel.loadSubmitted).toHaveBeenCalledOnce();
+});
+
+it("defers Team Shelves reads from an empty selection and preserves the selected file", async () => {
+  await render();
+  await togglePreview("p4-shelves-detail", true);
+  const row = container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+  await act(async () => row.click());
+  expect(row.getAttribute("aria-pressed")).toBe("true");
+  expect(calls.shelfDetail).not.toHaveBeenCalled();
+  expect(calls.shelfDiff).not.toHaveBeenCalled();
+  await togglePreview("p4-shelves-detail", false);
+  const path = shelf.files[1].depotPath;
+  await act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${path}"]`)!.click());
+  await togglePreview("p4-shelves-detail", true);
+  await togglePreview("p4-shelves-detail", false);
+  expect(calls.listShelves).toHaveBeenCalledOnce();
+  expect(calls.shelfDetail).toHaveBeenCalledExactlyOnceWith(shelf.id);
+  expect(calls.shelfDiff).toHaveBeenCalledTimes(2);
+  expect(calls.shelfDiff).toHaveBeenLastCalledWith(path, shelf.id);
+  expect(row.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("does not start a diff when a shelf description finishes after hiding", async () => {
+  let finish!: (detail: P4Changelist) => void;
+  calls.shelfDetail.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await render();
+  await act(async () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+  await togglePreview("p4-shelves-detail", true);
+  await act(async () => finish(shelf));
+  expect(calls.shelfDiff).not.toHaveBeenCalled();
+  await togglePreview("p4-shelves-detail", false);
+  expect(calls.shelfDiff).toHaveBeenCalledExactlyOnceWith(shelf.files[0].depotPath, shelf.id);
+});
+
 it("hides and restores the pending diff without changing the shelf selection", async () => {
   await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
   await click("app.ts#1");
@@ -243,6 +343,30 @@ it("hides and restores the pending diff without changing the shelf selection", a
   expect(diff.hidden).toBe(false);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(calls.selectFile).toHaveBeenCalledExactlyOnceWith("//depot/app.ts", true, "120");
+});
+
+it.each(["Pending", "Team Shelves"])("compares the right-clicked shelf file from %s without restoring it", async view => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
+  const compare = vi.spyOn(p4Api, "compareShelf").mockResolvedValue({
+    action: "edit", binary: false, shelf: "shelved", workspace: "local", workspaceMissing: false, fingerprint: "reviewed",
+  });
+  const path = shelf.files[1].depotPath;
+  try {
+    if (view === "Pending") {
+      await act(async () => root.render(<TooltipProvider><P4Pending showHistory={false} onToggleHistory={vi.fn()} /></TooltipProvider>));
+    } else {
+      await render();
+      await act(async () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+    }
+    const target = view === "Pending" ? button("theme.ts#1") : container.querySelector<HTMLButtonElement>(`button[aria-label="${path}"]`)!;
+    await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })); });
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => node.textContent === "Compare with workspace")!;
+    await act(async () => item.click());
+    expect(compare).toHaveBeenCalledExactlyOnceWith(connection, path, shelf.id);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(path);
+    expect(calls.previewUnshelve).not.toHaveBeenCalled();
+    expect(calls.restoreShelf).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it("returns from File history to the filtered team shelf and the right-clicked file", async () => {

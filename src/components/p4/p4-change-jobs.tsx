@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { useWindowedRows } from "@/lib/use-windowed-rows";
 import { useTranslation } from "react-i18next";
 import { PlusIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/tooltip";
 import { JobKey, JobPanel } from "./p4-job-detail";
 import { changeSummary, p4Api } from "@/lib/p4";
+import { readJobTitles } from "@/lib/p4-job-cache";
 import type { P4ChangeJobs, P4Connection, P4JobPage } from "@/types/p4";
 
 export type JobDraft = P4ChangeJobs & {
@@ -38,19 +40,29 @@ function readPreference(connection: P4Connection, statuses: string[]) {
 
 export function useChangeJobs(connection: P4Connection | null | undefined, id: string, initial?: JobDraft) {
   const source = JSON.stringify([connection, id]);
+  const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ source: string; draft: JobDraft | null }>();
   const draft = result?.source === source ? result.draft : initial ?? null;
   const failed = result?.source === source && result.draft === null;
   useEffect(() => {
     if (!connection || initial) return;
     let active = true;
-    p4Api.changeJobs(connection, id).then(form => {
+    queueMicrotask(() => {
       if (!active) return;
-      const preference = readPreference(connection, form.statuses);
-      setResult({ source, draft: { ...form, originalLinks: form.links, preference, savedPreference: preference } });
-    }, () => { if (active) setResult({ source, draft: null }); });
+      p4Api.changeJobs(connection, id).then(form => {
+        if (!active) return;
+        const preference = readPreference(connection, form.statuses);
+        setResult({ source, draft: { ...form, originalLinks: form.links, preference, savedPreference: preference } });
+      }, () => { if (active) setResult({ source, draft: null }); });
+    });
     return () => { active = false; };
-  }, [connection, id, initial, source]);
+  }, [connection, id, initial, source, attempt]);
+
+  function retry() {
+    if (!failed) return;
+    setResult(undefined);
+    setAttempt(value => value + 1);
+  }
 
   function setDraft(next: JobDraft) {
     setResult({ source, draft: next });
@@ -65,7 +77,7 @@ export function useChangeJobs(connection: P4Connection | null | undefined, id: s
     } catch { /* Local preferences may be unavailable after a successful submit. */ }
   }
 
-  return { draft, setDraft, failed, savePreference };
+  return { draft, setDraft, failed, retry, savePreference };
 }
 
 type ChangeJobsProps = {
@@ -79,30 +91,25 @@ export function ChangeJobs(props: ChangeJobsProps) {
   return <JobFields key={JSON.stringify([props.connection, props.draft.fingerprint])} {...props} />;
 }
 
-const summaryLimit = 24;
+const jobRowPitch = 28;
 const summaryBatchSize = 3;
 
 function useJobTitles(connection: P4Connection, links: JobDraft["links"]) {
-  const [source] = useState(() => ({
+  const { viewportRef, start, end } = useWindowedRows(links.length, jobRowPitch, 1, 128);
+  const source = useMemo(() => ({
     connection,
-    ids: [...new Set(links.slice(0, summaryLimit).map(link => link.id))]
+    ids: [...new Set(links.slice(start, end).map(link => link.id))]
       .filter(id => /^[\p{L}\p{N}_.-]+$/u.test(id) && new TextEncoder().encode(id).length <= 256),
-  }));
+  }), [connection, links, start, end]);
   const [titles, setTitles] = useState(() => new Map<string, string>());
   useEffect(() => {
     let active = true;
     async function load() {
       for (let i = 0; active && i < source.ids.length; i += summaryBatchSize) {
         const batch = source.ids.slice(i, i + summaryBatchSize);
-        let page: P4JobPage;
-        try {
-          page = await p4Api.searchJobs(source.connection, batch.join("|"));
-        } catch {
-          continue;
-        }
+        const results = await readJobTitles(source.connection, batch, query => p4Api.searchJobs(source.connection, query));
         if (!active) return;
-        const found = page.jobs.filter(job => batch.includes(job.id))
-          .map(job => [job.id, changeSummary(job.description)] as const);
+        const found = results.map(([id, description]) => [id, changeSummary(description)] as const);
         if (found.length) setTitles(current => new Map([...found, ...current]));
       }
     }
@@ -113,7 +120,7 @@ function useJobTitles(connection: P4Connection, links: JobDraft["links"]) {
   function remember(job: P4JobPage["jobs"][number]) {
     setTitles(current => new Map(current).set(job.id, changeSummary(job.description)));
   }
-  return { titles, remember };
+  return { titles, remember, viewportRef };
 }
 
 function JobFields({ connection, draft, onChange, disabled }: ChangeJobsProps) {
@@ -135,7 +142,7 @@ function JobFields({ connection, draft, onChange, disabled }: ChangeJobsProps) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const { links, statuses, preference, defaultStatus } = draft;
-  const { titles, remember } = useJobTitles(connection, links);
+  const { titles, remember, viewportRef } = useJobTitles(connection, links);
   const selected = new Set(links.map(link => link.id));
   const options = statuses.map(value => ({ value, label: value === "same" ? t("p4.jobs.same") : value }));
   const mixed = links.some(link => link.status !== links[0].status);
@@ -171,7 +178,7 @@ function JobFields({ connection, draft, onChange, disabled }: ChangeJobsProps) {
         </HoverTip>
       </div>
       {links.length > 0 && (
-        <div className="grid max-h-32 min-w-0 grid-cols-1 gap-1 overflow-y-auto overscroll-y-none">
+        <div ref={viewportRef} className="grid max-h-32 min-w-0 grid-cols-1 gap-1 overflow-y-auto overscroll-y-none">
           {links.map(link => {
             const title = titles.get(link.id);
             return (

@@ -1,8 +1,7 @@
 import type { PendingFile } from "./p4-pending-files";
 import type { P4Changelist } from "@/types/p4";
-import { changeSummary } from "@/lib/p4";
 import { cn } from "@/lib/utils";
-import { pendingColumns, pendingGrid } from "./pending-columns";
+import { ChangelistRow } from "./changelist-columns";
 import { ChangeBadge } from "@/components/p4/change-badge";
 import type { ReactNode } from "react";
 import { ChevronDownIcon, HistoryIcon, PlusIcon } from "lucide-react";
@@ -30,7 +29,7 @@ export function PendingHeader({ filter, changeFilter, showHistory, onToggleHisto
       <Button type="button" size="icon-xs" variant="ghost" title={t("p4.newChangelist")} aria-label={t("p4.newChangelist")} disabled={!onCreate} onClick={onCreate}>
         <PlusIcon />
       </Button>
-      <PreviewToggle panel="p4-diff" hidden={diffHidden} onToggle={onTogglePreview} />
+      <PreviewToggle panel={history ? "p4-submitted-main" : "p4-diff"} hidden={diffHidden} onToggle={onTogglePreview} />
     </div>
     <div className="flex items-center gap-1 border-b p-2">
       <input type="search" className="min-w-0 flex-1 rounded border px-2 py-1 text-xs"
@@ -52,9 +51,6 @@ export function PendingChangeHeader({ change, files, user, open, active, onToggl
   onEdit?: () => void;
 }) {
   const { t } = useTranslation();
-  const summary = changeSummary(change.description) || (change.id === "default"
-    ? t("p4.changeDialog.openedFiles", { count: files.length })
-    : t("p4.noDescription"));
   return (
     <>
       <button
@@ -71,10 +67,12 @@ export function PendingChangeHeader({ change, files, user, open, active, onToggl
           )}
         />
       </button>
-      <button
-        type="button"
-        style={pendingGrid}
-        className={cn(pendingColumns, "min-w-0 flex-1 py-1.5 text-start [&>:first-child]:overflow-hidden")}
+      <ChangelistRow
+        expandable
+        badge={<ChangeBadge id={change.id} opened={files.length > 0 || !!change.stream} shelved={change.shelved} conflict={files.some(file => file.status === "conflict")} />}
+        user={user}
+        description={change.description}
+        fallback={change.id === "default" ? t("p4.changeDialog.openedFiles", { count: files.length }) : undefined}
         aria-current={active ? "true" : undefined}
         aria-keyshortcuts={onEdit ? "F2" : undefined}
         title={onEdit ? t("p4.editChangelist") : change.description}
@@ -87,11 +85,7 @@ export function PendingChangeHeader({ change, files, user, open, active, onToggl
           }
         }}
         onClick={onSelect}
-      >
-        <ChangeBadge id={change.id} opened={files.length > 0 || !!change.stream} shelved={change.shelved} conflict={files.some(file => file.status === "conflict")} />
-        <span className="truncate text-muted-foreground" title={user}>{user}</span>
-        <span className="truncate" title={change.description.trim() || summary}>{summary}</span>
-      </button>
+      />
     </>
   );
 }

@@ -5,6 +5,7 @@ type Selection = { connection: P4Connection; paths: string[] };
 const SelectionContext = createContext<Selection | null>(null);
 const PublishContext = createContext<Dispatch<SetStateAction<Selection | null>> | null>(null);
 export const SyncSelectionHidden = createContext(false);
+export const PendingTreeSelection = createContext<{ treeActive: boolean; selectPending: () => void } | null>(null);
 
 export function validSyncTargets(paths: string[]) {
   return paths.length > 0 && paths.every(path => path && path !== "//" && path !== "//..." &&

@@ -5,6 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 import { p4Api } from "@/lib/p4";
+import { gitApi } from "@/lib/git";
+import { SyncSelectionProvider, useSyncSelection } from "@/state/p4-sync-selection";
+import type { P4Connection } from "@/types/p4";
 import { P4Files } from "./p4-files";
 import { P4Pending } from "./p4-pending";
 import { P4Offline } from "./p4-offline";
@@ -46,10 +49,14 @@ vi.mock("@/components/ui/resizable", () => {
 });
 
 let root: Root, host: HTMLDivElement;
+function SyncTarget() {
+  const paths = useSyncSelection(connection as P4Connection);
+  return <output data-sync={paths?.join(",") ?? ""} />;
+}
 function show(view: string) {
-  root.render(<TooltipProvider><P4TreeCacheProvider><P4Files>
+  root.render(<TooltipProvider><SyncSelectionProvider><SyncTarget /><P4TreeCacheProvider><P4Files>
     {view === "pending" ? <P4Pending showHistory={false} onToggleHistory={vi.fn()} /> : null}
-  </P4Files></P4TreeCacheProvider></TooltipProvider>);
+  </P4Files></P4TreeCacheProvider></SyncSelectionProvider></TooltipProvider>);
 }
 function row(name: string, shelf = false) {
   return [...host.querySelectorAll<HTMLButtonElement>(`[data-drop="${shelf ? "shelf" : "open"}"] button`)]
@@ -73,6 +80,7 @@ beforeEach(async () => {
   state.listDepot.mockImplementation(async path => path === "" ? [entry("//depot", true)]
     : path === "//depot" ? [entry(a), entry("//depot/src", true)] : [entry("//depot/src/B.txt"), entry(b)]);
   vi.spyOn(p4Api, "listingStatus").mockResolvedValue([]);
+  vi.spyOn(p4Api, "locate").mockResolvedValue({ local: "/work/a.txt", depot: a });
   state.filelog.mockImplementation(async path => page(path));
   state.describeSubmitted.mockResolvedValue({ ...change, id: "21", user: "alice", files: [] });
   state.revisionDiff.mockResolvedValue(null);
@@ -87,6 +95,55 @@ afterEach(async () => {
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("keeps Pending mounted while selection moves between the tree, search, opened files and shelves", async () => {
+  const editor = vi.spyOn(gitApi, "openInEditor").mockResolvedValue(undefined);
+  const tree = (path: string) => [...host.querySelectorAll<HTMLButtonElement>(`[data-tree-path="${path}"]`)].at(-1)!;
+  const pending = row("a.txt");
+  const check = (target: string) => {
+    expect(row("a.txt")).toBe(pending);
+    expect(host.querySelector("[data-sync]")?.getAttribute("data-sync")).toBe(target);
+  };
+  await act(async () => row("b.txt").click());
+  check(b);
+  await act(async () => tree("/work/a.txt").click());
+  check("/work/a.txt");
+  await act(async () => { tree("/work/a.txt").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(editor).toHaveBeenCalledWith("/work/a.txt");
+  check("/work/a.txt");
+  await act(async () => tree("/work").click());
+  check("/work/...");
+  await act(async () => row("b.txt", true).click());
+  check("");
+  expect(tree("/work").getAttribute("aria-current")).not.toBe("true");
+  await act(async () => row("a.txt").click());
+  await act(async () => { tree("/work/a.txt").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); });
+  check("/work/a.txt");
+  await act(async () => { row("a.txt").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); });
+  check(a);
+  expect(tree("/work/a.txt").getAttribute("aria-pressed")).toBe("true");
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Depot")!.click());
+  vi.spyOn(p4Api, "searchDepot").mockResolvedValue({ hits: [{ ...entry(b), name: "b.txt" }], truncated: false, scope: "" });
+  vi.useFakeTimers();
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Search files"]')!.click());
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Search files"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "b.txt");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => tree("//depot/src").click());
+    check("//depot/src/...");
+    await act(async () => tree(b).click());
+    check(b);
+  } finally {
+    vi.useRealTimers();
+  }
+  await history(tree(b));
+  expect(state.filelog).toHaveBeenCalledWith(b, null);
+  expect(host.contains(pending)).toBe(false);
 });
 
 it("shares workspace and Pending expansion across offline changes, a cold restart and reconnect", async () => {
@@ -104,6 +161,7 @@ it("shares workspace and Pending expansion across offline changes, a cold restar
   await toggle(folder);
   await toggle(changeToggle);
   await unmount();
+  vi.mocked(p4Api.locate).mockClear();
   enterOffline(connection.root, connection);
   Object.assign(state, { view: "pending", offlineContext: {
     treeKey: connection, selectedChange: change.id, users: new Map(), shelves: state.pendingShelves,
@@ -122,6 +180,7 @@ it("shares workspace and Pending expansion across offline changes, a cold restar
     expect(host.querySelector('[data-tree-path="src/b.txt"]')).not.toBeNull();
     await toggle('[data-tree-path="src"]');
     await toggle(changeToggle);
+    expect(p4Api.locate).not.toHaveBeenCalled();
     await unmount();
     await act(async () => show("pending"));
     expect(host.querySelector(folder)).not.toBeNull();

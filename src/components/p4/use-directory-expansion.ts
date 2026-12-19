@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { normalizeRepoPath, pathsIgnoreCase } from "@/lib/format";
 import { relativeToRoot } from "@/lib/p4";
-import { useExpansion } from "@/state/use-p4-expansion";
+import type { useExpansion } from "@/state/use-p4-expansion";
 import type { FileTreeEntry } from "@/components/file-tree";
 
 type Options = {
   scope: string;
+  state: ReturnType<typeof useExpansion>;
+  onToggle?: (path: string, expanded: boolean) => void;
   mode: "workspace" | "depot";
   root?: string;
   entries: Record<string, FileTreeEntry[]>;
@@ -17,8 +19,8 @@ type Options = {
 const parallelReads = 4;
 const collapsedRoot = "";
 
-export function useDirectoryExpansion({ scope, mode, root, entries, active, epoch, load }: Options) {
-  const [saved, update] = useExpansion(scope, mode);
+export function useDirectoryExpansion({ scope, state, onToggle, mode, root, entries, active, epoch, load }: Options) {
+  const [saved, update] = state;
   const expanded = !saved?.includes(collapsedRoot);
   const id = useCallback((path: string) => mode === "depot" ? path
     : normalizeRepoPath(root ? relativeToRoot(root, path) : path), [mode, root]);
@@ -111,9 +113,12 @@ export function useDirectoryExpansion({ scope, mode, root, entries, active, epoc
       requests.current.delete(path);
       setCompleted(new Map(requests.current));
     }
+    const opening = path ? failed || !desired.has(key) : !expanded;
+    onToggle?.(path, opening);
     update(current => {
       const next = new Set(current);
-      if (!next.delete(key) || (failed && path)) next.add(key);
+      if (path ? opening : !opening) next.add(key);
+      else next.delete(key);
       return [...next];
     });
   }

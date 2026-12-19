@@ -60,7 +60,7 @@ export function useWorkspaceSearch(connection: P4Connection | null, query: strin
         if (live) await next();
         else close();
       } catch (error) { fail(error); }
-    }, 200);
+    }, 100);
     return () => {
       live = false;
       window.clearTimeout(timer);

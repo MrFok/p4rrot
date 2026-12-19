@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
+import { invalidateJobs } from "@/lib/p4-job-cache";
 import { chooseChoice } from "@/test/choose-choice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { P4JobPage } from "@/types/p4";
@@ -23,6 +24,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   setLanguagePreference("en");
   vi.clearAllMocks();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   localStorage.clear();
   api.changeJobs.mockResolvedValue({
     description: "Fixture", fingerprint: "snapshot", links: [{ id: "issue-11", status: "same" }],
@@ -39,6 +41,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+  invalidateJobs(connection, true);
   host.remove();
   localStorage.clear();
 });
@@ -69,6 +73,43 @@ function pendingSearch() {
   return resolve;
 }
 
+it("reuses exact titles across drafts while reloading editable fixes and searching only for missing ids", async () => {
+  await open();
+  const links = ["issue-12", "issue-11"].map(id => ({ id, status: "same" }));
+  api.changeJobs.mockResolvedValueOnce({ description: "Fixture", fingerprint: "v2", links, statuses: ["same"] });
+  await open({ id: "43" });
+  await open();
+  expect(api.changeJobs).toHaveBeenCalledTimes(3);
+  expect(api.searchJobs.mock.calls).toEqual([[connection, "issue-11"], [connection, "issue-12"]]);
+  expect(button("View job issue-11").nextElementSibling?.textContent).toBe("Previous issue");
+  await click("Browse jobs");
+  expect(api.searchJobs).toHaveBeenLastCalledWith(connection, "");
+});
+
+it("loads visible linked titles first, including beyond the first 24, and reuses them on reopen", async () => {
+  const links = Array.from({ length: 48 }, (_, i) => ({ id: "job" + i, status: "same" }));
+  api.changeJobs.mockResolvedValue({ description: "Fixture", fingerprint: "v1", links, statuses: ["same"] });
+  api.searchJobs.mockImplementation(async (_connection, query: string) => ({
+    jobs: query.split("|").map(id => ({ id, description: "Title " + id, status: "open" })), more: false,
+  }));
+  await open();
+  expect(api.searchJobs).toHaveBeenCalledTimes(2);
+  const last = button("View job job47");
+  expect(last.nextElementSibling).toBeNull();
+  const viewport = last.closest(".overflow-y-auto")!;
+  await act(async () => {
+    viewport.scrollTop = 43 * 28;
+    viewport.dispatchEvent(new Event("scroll"));
+  });
+  expect(last.nextElementSibling?.textContent).toBe("Title job47");
+  expect(api.searchJobs).toHaveBeenCalledTimes(4);
+  await act(async () => root.render(null));
+  await open();
+  expect(button("View job job0").nextElementSibling?.textContent).toBe("Title job0");
+  expect(api.searchJobs).toHaveBeenCalledTimes(4);
+  expect(api.changeJobs).toHaveBeenCalledTimes(2);
+});
+
 it.each(["edit", "submit"] as const)("shows only exact linked titles in %s and saves the original fixes", async mode => {
   const links = ["issue-11", "issue-12", "issue-13", "a|b"].map(id => ({ id, status: "same" }));
   api.changeJobs.mockResolvedValueOnce({ description: "Fixture", fingerprint: "v1", links, statuses: ["same"] });
@@ -98,7 +139,7 @@ it("limits background searches and keeps the form usable while a batch is pendin
   expect(api.searchJobs).toHaveBeenCalledOnce();
   expect(button("Submit changelist").disabled).toBe(false);
   await act(async () => finish({ jobs: [], more: false }));
-  expect(api.searchJobs).toHaveBeenCalledTimes(8);
+  expect(api.searchJobs).toHaveBeenCalledTimes(2);
   expect(document.querySelector('[role="alert"]')).toBeNull();
   expect(button("View job job99").disabled).toBe(false);
   await click("Submit changelist");

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState, type ComponentProps, type Ref } from "react";
 import { Loader2Icon, Trash2Icon } from "lucide-react";
 import { InlineReview } from "./p4-presubmit-review-dialog";
 import { ChangeContents, type ChangeContentsProps } from "./p4-change-contents";
@@ -21,6 +21,20 @@ export type ChangeDialogRequest = {
 
 export type ChangeDraft = { request: ChangeDialogRequest; text?: string; jobs?: JobDraft; selection?: SubmitSelection };
 
+function hasLocalDescription(request: ChangeDialogRequest) {
+  return request.savedDescription !== undefined && request.description !== request.savedDescription;
+}
+
+export function hasUnsavedChange({ request, text, jobs }: ChangeDraft) {
+  const saved = jobs?.description ?? request.savedDescription ?? request.description;
+  const edited = text ?? (hasLocalDescription(request) ? request.description : saved);
+  if (edited !== saved) return true;
+  if (!jobs) return false;
+  if (jobs.preference !== jobs.savedPreference || jobs.links.length !== jobs.originalLinks.length) return true;
+  const original = new Map(jobs.originalLinks.map(link => [link.id, link.status]));
+  return jobs.links.some(link => original.get(link.id) !== link.status);
+}
+
 export function P4ChangeDialog({
   request,
   change,
@@ -41,6 +55,7 @@ export function P4ChangeDialog({
   onCloseAutoFocus,
   draft,
   onDraft,
+  retryRef,
 }: ChangeContentsProps & {
   request: ChangeDialogRequest;
   openedCount: number;
@@ -58,13 +73,15 @@ export function P4ChangeDialog({
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
   draft?: ChangeDraft;
   onDraft?: (next: ChangeDraft) => void;
+  retryRef?: Ref<() => void>;
 }) {
   const { t } = useTranslation();
   const descriptionId = useId();
   const connection = request.id === "default" ? null : request.connection;
   const jobs = useChangeJobs(connection, request.id, draft?.jobs);
+  useImperativeHandle(retryRef, () => jobs.retry);
   const [text, setDescription] = useState<string | null>(draft?.text ?? null);
-  const localDraft = request.savedDescription !== undefined && request.description !== request.savedDescription;
+  const localDraft = hasLocalDescription(request);
   const stale = localDraft && jobs.draft && jobs.draft.description !== request.savedDescription;
   const description = text ?? (localDraft ? request.description : jobs.draft?.description ?? request.description);
   const [working, setWorking] = useState(false);
@@ -210,7 +227,10 @@ export function P4ChangeDialog({
         {onSubmitFiles && change && request.connection && !changed && reviewPaths && reviewPaths.length > 0 &&
           <InlineReview key={shelf?.status === "ready" ? shelf.detail.shelfFingerprint : undefined} change={change} connection={request.connection} selectedPaths={reviewPaths} shelfPaths={shelfPaths} />}
         {connection && (jobs.failed || stale
-          ? <p role="alert" className="text-xs text-destructive">{t(stale ? "p4.jobs.stale" : "p4.jobs.loadFailed")}</p>
+          ? <div role="alert" className="flex items-center justify-between gap-2 text-xs text-destructive">
+            {t(stale ? "p4.jobs.stale" : "p4.jobs.loadFailed")}
+            {jobs.failed && <Button variant="outline" size="sm" disabled={blocked || !available} onClick={jobs.retry}>{t("p4.jobs.retry")}</Button>}
+          </div>
           : jobs.draft
             ? <ChangeJobs connection={connection} draft={jobs.draft} onChange={next => {
               jobs.setDraft(next);

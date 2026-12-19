@@ -1,4 +1,6 @@
 import { useHistoryCache } from "./p4-tree-cache";
+import { PreviewToggle } from "./p4-preview-controls";
+import { usePreviewHidden } from "./use-preview-hidden";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { ChangeItems, HistoryRowTrigger } from "./p4-menu-items";
 import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filter-menu";
@@ -7,7 +9,7 @@ import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { t, useTranslation } from "@/i18n";
 import { useLayoutEffect, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
-import { AuthorName, ExactTime } from "@/components/revision-meta";
+import { ChangelistColumns, ChangelistRow } from "./changelist-columns";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
 import { P4ChangeFiles } from "@/components/p4/p4-change-files";
 import { openP4File } from "@/lib/p4-open-file";
@@ -24,7 +26,6 @@ import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
 import { Button } from "@/components/ui/button";
-import { changeSummary } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { type useP4, useP4Pick } from "@/state/p4-context";
 import type { FileDiff } from "@/types/diff";
@@ -45,6 +46,7 @@ type LoadedDiff = { picked: PickedFile; read: ReturnType<typeof useP4>["revision
 
 export interface SubmittedSnapshot {
   query: string;
+  deferred: { id: string; previous: string | null } | null;
   picked: PickedFile | null;
   search: SubmittedSearch | null;
   loadedDiff: LoadedDiff | null;
@@ -68,7 +70,10 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
   const cache = useHistoryCache()?.submitted;
   const connection = p4.connection;
+  const [previewHidden, setPreviewHidden] = usePreviewHidden(connection, "submitted");
+  const hidden = !stacked && previewHidden;
   const [saved] = useState(() => !history && connection ? cache?.get(connection) : undefined);
+  const [deferred, setDeferred] = useState(saved?.deferred ?? null);
   const [query, setQuery] = useState(saved?.query ?? "");
   const [picked, setPicked] = useState(saved?.picked ?? null);
   const [users, setUsers] = useState<string[]>([]);
@@ -94,9 +99,10 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   const hasMore = needle ? Boolean(remoteReady && search?.hasMore) : p4.submittedHasMore;
   const listRef = useRef<HTMLDivElement>(null);
   const paging = useRef(false);
-  const detail = p4.submittedDetail?.id === p4.selectedSubmitted ? p4.submittedDetail : null;
   const selectSubmitted = p4.selectSubmitted;
-  const selectedSubmitted = p4.selectedSubmitted;
+  if (deferred && (stacked || deferred.previous !== p4.selectedSubmitted)) setDeferred(null);
+  const selectedSubmitted = deferred?.id ?? p4.selectedSubmitted;
+  const detail = p4.submittedDetail?.id === selectedSubmitted ? p4.submittedDetail : null;
   const submitted = p4.submitted;
   const submittedLoading = p4.submittedLoading;
   const selectedRow = changes.find(change => change.id === selectedSubmitted)
@@ -121,6 +127,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   if (appliedJump !== jump) {
     setAppliedJump(jump);
     if (jump) {
+      setDeferred(null);
       setQuery(jump.id);
       setPicked(null);
       setSearching(false);
@@ -145,12 +152,16 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   }, [connection, history, loadSubmitted, saved, scope]);
 
   useEffect(() => {
-    if (selectedSubmitted || submittedLoading || submitted.length === 0) return;
-    void selectSubmitted(submitted[0].id);
-  }, [selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
+    if (!hidden && deferred) void selectSubmitted(deferred.id);
+  }, [hidden, deferred, selectSubmitted]);
 
   useEffect(() => {
-    if (!picked || !fileItem?.rev || current) return;
+    if (hidden || selectedSubmitted || submittedLoading || submitted.length === 0) return;
+    void selectSubmitted(submitted[0].id);
+  }, [hidden, selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
+
+  useEffect(() => {
+    if (hidden || !picked || !fileItem?.rev || current) return;
     let live = true;
     void revisionDiff(fileItem.depotPath, fileItem.rev)
       .then((next) => {
@@ -163,7 +174,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
     return () => {
       live = false;
     };
-  }, [picked, fileItem, current, revisionDiff]);
+  }, [hidden, picked, fileItem, current, revisionDiff]);
 
   function ensureUsers() {
     if (!connection || loaded.current.users) return;
@@ -266,9 +277,9 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   const autoLoads = useRef(saved?.autoLoads ?? { key: "", count: 0 });
   useLayoutEffect(() => {
     if (!history && connection) {
-      cache?.set(connection, { query, picked, search, loadedDiff, autoLoads: autoLoads.current });
+      cache?.set(connection, { query, deferred, picked, search, loadedDiff, autoLoads: autoLoads.current });
     }
-  }, [cache, connection, history, loadedDiff, picked, query, search]);
+  }, [cache, connection, deferred, history, loadedDiff, picked, query, search]);
   useEffect(() => {
     loadMoreRef.current = loadMore;
   });
@@ -295,7 +306,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   const listBusy = needle ? searching : submittedLoading && !describing;
 
   return (
-    <ResizablePanelGroup {...panels} orientation={stacked ? "vertical" : "horizontal"} className="min-h-0 min-w-0 flex-1">
+    <ResizablePanelGroup {...panels} disabled={hidden} orientation={stacked ? "vertical" : "horizontal"} className="min-h-0 min-w-0 flex-1">
       <ResizablePanel id="p4-submitted-list" defaultSize={stacked ? "48%" : "40%"} minSize={stacked ? "22%" : "28%"} maxSize={stacked ? "75%" : "56%"}>
         <div className="absolute inset-0 flex min-h-0 flex-col">
           <div className={cn("grid shrink-0 gap-1.5 border-b p-2", stacked && "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)]")}>
@@ -309,6 +320,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                 onOpen={ensureUsers}
                 onChange={(user) => {
                   const client = user && user === p4.submittedUser ? p4.submittedClient : "";
+                  setDeferred(null);
                   p4.setSubmittedFilter(user, client);
                   if (user) ensureClients(user);
                   else setClients([]);
@@ -323,17 +335,24 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                   p4.submittedClient || connection?.client || "",
                 )}
                 onOpen={() => ensureClients(p4.submittedUser)}
-                onChange={(client) => p4.setSubmittedFilter(p4.submittedUser, client)}
+                onChange={(client) => {
+                  setDeferred(null);
+                  p4.setSubmittedFilter(p4.submittedUser, client);
+                }}
               />
             </div>
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("p4.filterChangelists")}
-              className="h-8"
-            />
+            <div className="flex min-w-0 items-center gap-1">
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("p4.filterChangelists")}
+                className="h-8 min-w-0 flex-1"
+              />
+              {!stacked && <PreviewToggle panel="p4-submitted-main" hidden={hidden} onToggle={() => setPreviewHidden(!hidden)} />}
+            </div>
           </div>
-          <div ref={listRef} className="relative min-h-0 flex-1 overflow-auto px-1 py-1" onScroll={onScroll}>
+          <div ref={listRef} className="relative min-h-0 flex-1 scroll-pt-7 overflow-auto px-1 pb-1" onScroll={onScroll}>
+            <ChangelistColumns view="submitted">
             {changes.length === 0 ? (
               listBusy ? (
                 <HistorySkeleton fill label={needle ? t("p4.searchingChangelists") : t("p4.loadingChangelists")} />
@@ -350,30 +369,30 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
             ) : (
               <>
                 {changes.map((change, index) => {
-                  const active = change.id === p4.selectedSubmitted;
+                  const active = change.id === selectedSubmitted;
                   return (
                     <ContextMenu key={change.id}>
                       <HistoryRowTrigger description={change.description}>
-                        <button
-                          type="button"
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/70",
-                            active && "bg-muted",
-                          )}
+                        <ChangelistRow
+                          badge={<>
+                            <SubmittedHistoryMarker before={index > 0} after={index < changes.length - 1 || hasMore} className="-my-1.5" />
+                            <ChangeNumber id={change.id} />
+                          </>}
+                          user={change.user}
+                          description={change.description}
+                          time={change.time}
+                          className={active ? "p4-selected-row" : undefined}
                           aria-current={active || undefined}
                           onClick={() => {
                             setPicked(null);
-                            void p4.selectSubmitted(change.id);
+                            if (hidden) {
+                              setDeferred(change.id === p4.selectedSubmitted ? null : { id: change.id, previous: p4.selectedSubmitted });
+                            } else {
+                              setDeferred(null);
+                              void selectSubmitted(change.id);
+                            }
                           }}
-                        >
-                          <SubmittedHistoryMarker before={index > 0} after={index < changes.length - 1 || hasMore} className="-my-1.5" />
-                          <ChangeNumber id={change.id} />
-                          <span className="min-w-0 flex-1 truncate text-xs">
-                            {changeSummary(change.description) || t("p4.noDescription")}
-                          </span>
-                          <AuthorName vcs="perforce" name={change.user} />
-                          <ExactTime time={change.time} />
-                        </button>
+                        />
                       </HistoryRowTrigger>
                       <ContextMenuContent className="min-w-44">
                         <ChangeItems id={change.id} description={change.description} />
@@ -404,15 +423,16 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                 ) : null}
               </>
             )}
+            </ChangelistColumns>
           </div>
         </div>
         {streamDiff ? <P4StreamDiffDialog target={streamDiff} onClose={() => setStreamDiff(null)} /> : null}
 
         {revisionTarget ? <P4GetRevisionDialog target={revisionTarget} onClose={() => setRevisionTarget(null)} /> : null}
       </ResizablePanel>
-      <ResizableHandle />
-      <ResizablePanel id="p4-submitted-main" defaultSize={stacked ? "52%" : "60%"} minSize={stacked ? "25%" : "36%"}>
-        {selectedSubmitted && !detail && !submittedLoading && p4.submittedDetailError ? (
+      <ResizableHandle hidden={hidden} />
+      <ResizablePanel id="p4-submitted-main" hidden={hidden} defaultSize={stacked ? "52%" : "60%"} minSize={stacked ? "25%" : "36%"}>
+        {selectedSubmitted && !detail && !submittedLoading && !deferred && p4.submittedDetailError ? (
           <div role="alert" className="space-y-2 p-4 text-sm text-destructive">
             <p>{p4.submittedDetailError}</p>
             <Button size="sm" variant="outline" onClick={() => void selectSubmitted(selectedSubmitted)}>{t("common.retry")}</Button>
@@ -426,7 +446,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel id="p4-submitted-diff" defaultSize={stacked ? "66%" : "68%"} minSize={stacked ? "30%" : "24%"}>
-            {detail && fileItem ? <P4Diff
+            {hidden ? null : detail && fileItem ? <P4Diff
               changeId={detail.id}
               revisionAction={fileItem.action}
               onPrevFile={fileIndex > 0 ? () => pickFile(detail.files[fileIndex - 1].depotPath) : undefined}

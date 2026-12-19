@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { FilePenIcon, FolderOpenIcon, RefreshCwIcon, WifiIcon } from "lucide-react";
 import { toast } from "sonner";
-import { FileTreeFilter, FileTreeRoot, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
+import { FileTreeRoot, VirtualFileTree, type FileTreeEntry } from "@/components/file-tree";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -24,10 +24,10 @@ import { PreviewPath, PreviewToggle } from "./p4-preview-controls";
 import { usePreviewHidden } from "./use-preview-hidden";
 import { diffLabels } from "./p4-diff-labels";
 import { P4Diff } from "./p4-diff";
-import { useExpansionScope } from "@/state/use-p4-expansion";
+import { useExpansion, useExpansionScope } from "@/state/use-p4-expansion";
 import { useDirectoryExpansion } from "./use-directory-expansion";
 import { localNavigation as navigation, localPath } from "./local-navigation";
-import { TreeMode } from "./tree-mode";
+import { TreeLayout, TreeToolbar } from "./tree-mode";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 
 function below(path: string, folder: string) {
@@ -62,11 +62,11 @@ function LocalFiles({ root }: { root: string }) {
     });
     return files;
   }, [offlineContext]);
-  const panels = usePanelGroupLayout("p4Files");
   const [entries, setEntries] = useState<Record<string, FileTreeEntry[]>>({});
   const [workspace] = useState(() => offlineWorkspace(root));
   const scope = useExpansionScope(offlineContext?.treeKey ?? workspace);
   const [previewHidden, setPreviewHidden] = usePreviewHidden(offlineContext?.treeKey ?? workspace, "workspace");
+  const [treeHidden, setTreeHidden] = usePreviewHidden(offlineContext?.treeKey ?? workspace, "tree");
   const collapsed = view === "workspace" && previewHidden;
   const [epoch, setEpoch] = useState(0);
   const [showSnapshot, setShowSnapshot] = useState(view === "pending");
@@ -103,7 +103,8 @@ function LocalFiles({ root }: { root: string }) {
       if (live()) setError(t("p4.offlineReadError"));
       throw error;
     }), [folders, pending, root, t]);
-  const tree = useDirectoryExpansion({ scope, mode: "workspace", active: true, epoch, entries, load });
+  const state = useExpansion(scope, "workspace");
+  const tree = useDirectoryExpansion({ scope, state, mode: "workspace", active: true, epoch, entries, load });
 
   function selectLocal(path: string) {
     setShowSnapshot(false);
@@ -211,13 +212,12 @@ function LocalFiles({ root }: { root: string }) {
       </div> : !selected && <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">{t("p4.selectAFile")}</div>}
     </section>
   );
-  return <ResizablePanelGroup {...panels} disabled={collapsed} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-    <ResizablePanel id="p4-tree" defaultSize="23%" minSize="185px" maxSize="38%">
+  return <TreeLayout hidden={treeHidden} onShow={() => setTreeHidden(false)} previewHidden={collapsed}
+    tree={
       <div className="absolute inset-0 flex min-h-0 flex-col">
-        <FileTreeFilter leading={<>
-          <TreeMode mode="workspace" />
+        <TreeToolbar mode="workspace" query={query} onQuery={setQuery} onHide={() => setTreeHidden(true)}>
           {view === "workspace" && <PreviewToggle panel="p4-file-main" hidden={collapsed} onToggle={() => setPreviewHidden(!collapsed)} />}
-        </>} title={t("p4.workspace")} query={query} onQuery={setQuery} placeholder={t("p4.filterFiles")} />
+        </TreeToolbar>
         <div className="flex min-h-0 flex-1 flex-col py-1">
           <FileTreeRoot expansion={{ expanded: tree.expanded, onToggle: () => tree.toggle("") }}
             entry={rootEntry} selected={selected || null} onOpenDirectory={() => selectLocal("")} menu={menu}>
@@ -229,12 +229,9 @@ function LocalFiles({ root }: { root: string }) {
           </FileTreeRoot>
         </div>
       </div>
-    </ResizablePanel>
-    <ResizableHandle hidden={collapsed} />
-    <ResizablePanel id="p4-file-main" hidden={collapsed} defaultSize="77%" minSize="60%">
+  }>
       {view === "workspace" ? review : <OfflinePanels key={view} root={root} onFile={reveal} history={view === "submitted"}>{review}</OfflinePanels>}
-    </ResizablePanel>
-  </ResizablePanelGroup>;
+  </TreeLayout>;
 }
 
 function OfflinePanels({ root, history, onFile, children }: { root: string; onFile: (path: string | null, cachedDiff: boolean) => void; history: boolean; children: React.ReactNode }) {

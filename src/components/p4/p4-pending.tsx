@@ -2,6 +2,7 @@ import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 import { onWorkspaceAction, revealFile } from "@/lib/p4-navigation";
 import { openP4File } from "@/lib/p4-open-file";
 import { CopyItem, FileItems } from "./p4-menu-items";
+import { useShelfComparison } from "./p4-compare-shelf";
 import { useHistoryCache, usePendingDraft } from "./p4-tree-cache";
 import { filterPendingChanges, pendingUser } from "@/lib/p4-pending-filter";
 import { PendingRestoreShelfDialog } from "./p4-restore-shelf-dialog";
@@ -9,11 +10,11 @@ import { P4StreamName } from "./p4-path-labels";
 import { P4StreamWorkDialog, P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import { PendingShelfGroup, ShelfReadError } from "@/components/p4/p4-pending-shelf";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ExpandIcon, LockIcon, LockOpenIcon, GitBranchIcon, ArchiveIcon, ArchiveRestoreIcon, CopyIcon, GitMergeIcon, Loader2Icon, PencilIcon, SendIcon, Trash2Icon, Undo2Icon, UndoDotIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ChangeContents } from "./p4-change-contents";
-import { P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
+import { hasUnsavedChange, P4ChangeDialog, type ChangeDialogRequest } from "@/components/p4/p4-change-dialog";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { PendingFiles, openedSelection, rowKey, type PendingFile, type PendingDragFile } from "@/components/p4/p4-pending-files";
 import { P4Diff } from "@/components/p4/p4-diff";
@@ -39,11 +40,11 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { PendingColumns } from "./pending-columns";
+import { ChangelistColumns } from "./changelist-columns";
 import { changeSummary, p4ActionStatus } from "@/lib/p4";
 import { cn } from "@/lib/utils";
 import { useP4Pick } from "@/state/p4-context";
-import { useSyncTargets } from "@/state/p4-sync-selection";
+import { PendingTreeSelection, useSyncTargets } from "@/state/p4-sync-selection";
 import { useP4PendingExpansion } from "@/state/use-p4-pending-expansion";
 import { useShelfReview } from "./use-shelf-review";
 import { usePreviewHidden } from "./use-preview-hidden";
@@ -59,7 +60,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const panels = usePanelGroupLayout("p4Pending");
   const { t } = useTranslation();
   const p4 = useP4Pick([
-    "busy", "lockFiles", "connection", "createChange", "deleteChange", "deleteSelectedShelf",
+    "busy", "lockFiles", "connection", "offline", "disconnected", "createChange", "deleteChange", "deleteSelectedShelf",
     "description", "diff", "diffLoading", "dismissResolveRequest", "loadPendingShelf",
     "pending", "pendingShelves", "placeFiles", "resolveRequest", "revertPaths",
     "revertUnchanged", "saveChange", "selectChange", "selectFile", "selectedChange",
@@ -70,6 +71,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const [diffHidden, setDiffHidden] = usePreviewHidden(p4.connection, "pending");
   const cache = historyCache?.pending;
   const [editor, setEditor] = usePendingDraft(p4.connection);
+  const retryEditor = useRef<() => void>(null);
   const [preview, setPreview] = useState<"edit" | "diff">("edit");
   const editing = editor && editor.request.connection === p4.connection ? editor : undefined;
   const editChange = editing && p4.pending.find(change => change.id === editing.request.id);
@@ -86,6 +88,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const [overwrite, setOverwrite] = useState<{ ids: string[]; files: { change: string; path: string }[]; connection: typeof p4.connection } | null>(null);
   const [streamWorkOpen, setStreamWorkOpen] = useState(false);
   const [streamDiff, setStreamDiff] = useState<P4StreamDiffRequest | null>(null);
+  const comparison = useShelfComparison(p4.connection);
   const [creating, setCreating] = useState(false);
   const [changeDialog, setChangeDialog] = useState<ChangeDialogRequest | null>(null);
   const [deletingChange, setDeletingChange] = useState<string | null>(null);
@@ -121,6 +124,12 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragFiles = useRef<PendingDragFile[] | null>(null);
   const anchor = useRef<string | null>(null);
+  const selection = useContext(PendingTreeSelection);
+  const treeActive = selection?.treeActive;
+  if (treeActive && picked.size) setPicked(new Set());
+  useLayoutEffect(() => {
+    if (treeActive) anchor.current = null;
+  }, [treeActive]);
   const didDrag = useRef(false);
   const pointerDrag = useRef<(() => void) | null>(null);
   const currentResolve = resolving ?? p4.resolveRequest;
@@ -158,14 +167,22 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     setRestore({id, files, detail: shelf?.status === "ready" ? shelf.detail : undefined, connection: connectionKey});
   }
 
-  function openChangeDialog(change: P4Changelist, mode: ChangeDialogRequest["mode"]) {
-    if (editing && (mode === "edit" || editing.request.id === change.id)) {
+  const openChangeDialog = useCallback((change: P4Changelist, mode: ChangeDialogRequest["mode"]) => {
+    const sameChange = editing?.request.id === change.id;
+    if (sameChange && mode !== "submitShelf") {
       setDiffHidden(false);
       setPreview("edit");
+      retryEditor.current?.();
       if (mode === "submit") setExpandedDraft(editing.request);
-      if (mode === "submitShelf" || editing.request.id !== change.id) toast.info(t("p4.finishEditing"));
       return;
     }
+    if (editing && (mode === "edit" || sameChange) && hasUnsavedChange(editing)) {
+      setDiffHidden(false);
+      setPreview("edit");
+      toast.info(t("p4.finishEditing"), { id: "p4-finish-editing", position: "top-center" });
+      return;
+    }
+    if (sameChange) setEditor(undefined);
     const request = {
       id: change.id,
       connection: p4.connection,
@@ -177,17 +194,13 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     setEditor({ request });
     setDiffHidden(false);
     setPreview("edit");
-  }
+  }, [editing, p4, setDiffHidden, setEditor, t]);
 
   useEffect(() => onWorkspaceAction("submit", () => {
     if (!p4.busy && selected && (selected.files.length || selected.stream)) {
-      if (editing?.request.id === selected.id) {
-        setDiffHidden(false);
-        setPreview("edit");
-        setExpandedDraft(editing.request);
-      } else setChangeDialog({ id: selected.id, connection: p4.connection, savedDescription: selected.description, description: pendingChangeDescription(p4, selected.id), mode: "submit" });
+      openChangeDialog(selected, "submit");
     }
-  }), [p4, selected, editing, setDiffHidden]);
+  }), [p4.busy, selected, openChangeDialog]);
 
   function closeResolution() {
     setResolving(null);
@@ -195,6 +208,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   }
 
   function changeFilter(value: string) {
+    selection?.selectPending();
     setFilter(value);
     setPicked(new Set());
     anchor.current = null;
@@ -240,6 +254,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   }
 
   function focusChange(id: string) {
+    selection?.selectPending();
     setPicked(new Set());
     anchor.current = null;
     if (p4.resolveRequest) p4.dismissResolveRequest(p4.resolveRequest.id);
@@ -249,6 +264,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   }
 
   function chooseFile(id: string, path: string, shelved: boolean) {
+    selection?.selectPending();
     setStack(undefined);
     if (p4.resolveRequest) p4.dismissResolveRequest(p4.resolveRequest.id);
     if (id !== p4.selectedChange) {
@@ -281,7 +297,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   const reviewFiles = rows.filter(row => row.change === p4.selectedChange);
   const reviewIndex = reviewFiles.findIndex(row => row.path === p4.selectedFile && row.shelved === p4.selectedShelved);
   const syncRows = picked.size ? rows.filter(row => picked.has(rowKey(row))) : [];
-  useSyncTargets(p4.connection, preview === "diff" && reviewIndex >= 0 && picked.has(rowKey(reviewFiles[reviewIndex])) &&
+  useSyncTargets(p4.connection, !treeActive && preview === "diff" && reviewIndex >= 0 && picked.has(rowKey(reviewFiles[reviewIndex])) &&
     syncRows.length === picked.size && !syncRows.some(row => row.shelved) ? syncRows.map(row => row.path) : null);
   const previous = reviewFiles[reviewIndex - 1];
   const next = reviewIndex >= 0 ? reviewFiles[reviewIndex + 1] : undefined;
@@ -316,7 +332,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
   });
 
   function openFile(file: PendingDragFile) {
-    if (didDrag.current) return;
+    if (didDrag.current || p4.offline || p4.disconnected) return;
     void openP4File(p4.connection, file.shelved
       ? { kind: "shelf", path: file.path, changeId: file.change }
       : { kind: "opened", path: file.path });
@@ -337,7 +353,6 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
       }
     }
     if (event.metaKey || event.ctrlKey) {
-      revealFile(file.path);
       setPicked(current => {
         const next = new Set(current);
         if (next.has(key)) next.delete(key);
@@ -349,6 +364,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
     }
     anchor.current = key;
     chooseFile(file.change, file.path, file.shelved);
+    if (event.metaKey || event.ctrlKey) revealFile(file.path);
   }
 
   useEffect(() => {
@@ -516,7 +532,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
             <PendingHeader filter={filter} changeFilter={changeFilter} showHistory={showHistory} onToggleHistory={onToggleHistory}
               onCreate={p4.busy ? undefined : () => setCreating(true)} diffHidden={diffHidden} onTogglePreview={() => setDiffHidden(!diffHidden)} />
             <div ref={setFileViewport} className={cn("min-h-0 flex-1 scroll-pt-7 overflow-auto px-1 pb-1", dragKind && "[&_*]:cursor-grabbing")}>
-              <PendingColumns>
+              <ChangelistColumns view="pending" expandable>
                 {filter && !changes.length && <p role="status" className="p-3 text-sm text-muted-foreground">{t("p4.noPendingMatches")}</p>}
                 <div role="list" className="pt-1">
                   {changes.map((change) => {
@@ -627,7 +643,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                                 files={changeOpened}
                                 viewport={fileViewport}
                                 picked={picked}
-                                selectedPath={selectedPath}
+                                selectedPath={treeActive ? null : selectedPath}
                                 selectedShelved={p4.selectedShelved}
                                 className="pl-7"
                                 onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: false })}
@@ -659,12 +675,12 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                                   <PendingFiles
                                     changeId={change.id} files={shelf?.status === "ready" ? shelf.detail.files : []}
                                     viewport={fileViewport}
-                                    picked={picked} selectedPath={selectedPath} selectedShelved={p4.selectedShelved}
+                                    picked={picked} selectedPath={treeActive ? null : selectedPath} selectedShelved={p4.selectedShelved}
                                     className="pl-12" onPointerDown={beginPointer}
                                     onSelect={(event, path) => pickFile(event, { change: change.id, path, shelved: true })}
                                     onOpen={openFile}
                                     onContextMenu={selectMenuFile}
-                                    menu={(_, file) => <ContextMenuContent><FileItems path={file.path} source={{ kind: "shelf", path: file.path, changeId: file.change }} onHistory={rememberPending} /><ContextMenuItem disabled={p4.busy} onSelect={() => {
+                                    menu={(_, file) => <ContextMenuContent><FileItems path={file.path} source={{ kind: "shelf", path: file.path, changeId: file.change }} onHistory={rememberPending} onCompareShelf={comparison.open} /><ContextMenuItem disabled={p4.busy} onSelect={() => {
                                       const paths = picked.has(rowKey(file)) ? rowsInOrder().filter(row => row.shelved && row.change === change.id && picked.has(rowKey(row))).map(row => row.path) : [file.path];
                                       openRestore(change.id, paths);
                                     }}><ArchiveRestoreIcon />{t("p4.unshelve")}</ContextMenuItem></ContextMenuContent>}
@@ -678,7 +694,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                     );
                   })}
                 </div>
-              </PendingColumns>
+              </ChangelistColumns>
             </div>
           </div>
         </ResizablePanel>
@@ -700,7 +716,8 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
                 change={editChange ?? undefined}
                 shelf={editChange ? p4.pendingShelves[editChange.id] : undefined}
                 loadShelf={loadPendingShelf}
-                key={editing.request.id}
+                key={`${connectionKey}:${editing.request.id}`}
+                retryRef={retryEditor}
                 expanded={expandedDraft === editing.request}
                 onCollapse={() => setExpandedDraft(undefined)}
                 draft={editing}
@@ -783,6 +800,7 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
       </Dialog>}
       {streamWorkOpen ? <P4StreamWorkDialog onClose={() => setStreamWorkOpen(false)} /> : null}
       {streamDiff ? <P4StreamDiffDialog target={streamDiff} onClose={() => setStreamDiff(null)} /> : null}
+      {comparison.dialog}
 
       {changeDialog && changeDialog.connection && JSON.stringify(changeDialog.connection) === connectionKey ? (
         <P4ChangeDialog

@@ -55,9 +55,15 @@ export function ChangeItems({ id, description, submitted = true }: { id: string;
   </>;
 }
 
-export function FileItems({ path, source, onHistory }: { path: string; source?: P4FileSource; onHistory?: () => void }) {
+export function FileItems({ path, source, onHistory, onCompareShelf }: {
+  path: string;
+  source?: P4FileSource;
+  onHistory?: () => void;
+  onCompareShelf?: (source: Extract<P4FileSource, { kind: "shelf" }>) => void;
+}) {
   const { t } = useTranslation();
-  const { connection } = useP4Pick(["connection"]);
+  const { connection, offline, disconnected } = useP4Pick(["connection", "offline", "disconnected"]);
+  const canLocate = !offline && !disconnected;
   const prefs = useWorkspaceSelect(state => state.prefs);
   const diff = source?.kind === "opened" || source?.kind === "revision" || source?.kind === "shelf" ? source : null;
   function openWindow(target: FileWindowTarget) {
@@ -90,15 +96,18 @@ export function FileItems({ path, source, onHistory }: { path: string; source?: 
       void openExternalDiff({ kind: "perforce", connection, source })
         .catch(() => toast.error(t("p4.externalDiffFailed")));
     }}><FileDiffIcon />{t("p4.externalDiff")}</ContextMenuItem>}
+    {connection && source?.kind === "shelf" && onCompareShelf && <ContextMenuItem onSelect={() => onCompareShelf(source)}>
+      <FileDiffIcon />{t("p4.diffWorkspace")}
+    </ContextMenuItem>}
     {connection && source?.kind === "revision" && <ContextMenuItem onSelect={() => {
       void openExternalDiff({ kind: "perforce", connection, source: { kind: "compare", request: {
         path, base: { kind: "revision", depotPath: source.path, revision: source.revision }, head: { kind: "workspace" },
       } } }).catch(() => toast.error(t("p4.externalDiffFailed")));
     }}><FileDiffIcon />{t("p4.diffWorkspace")}</ContextMenuItem>}
-    {connection && <ContextMenuItem onSelect={() => void openP4File(connection, { kind: "opened", path })}>
+    {connection && <ContextMenuItem disabled={!canLocate && path.startsWith("//")} onSelect={() => void openP4File(connection, { kind: "opened", path })}>
       <ExternalLinkIcon />{t("git-files.openEditor")}
     </ContextMenuItem>}
-    {source && path.startsWith("//") && <ContextMenuItem onSelect={() => void revealWorkspaceFile()}>
+    {source && path.startsWith("//") && <ContextMenuItem disabled={!canLocate} onSelect={() => void revealWorkspaceFile()}>
       <FolderOpenIcon />{t("p4.fileExplorer")}
     </ContextMenuItem>}
     {source?.kind === "revision" && <CopyItem value={path + "#" + source.revision} label={t("p4.copyRevision")} />}
