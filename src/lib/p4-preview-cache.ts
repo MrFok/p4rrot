@@ -1,10 +1,10 @@
 import type { FileDiff, ImagePair } from "@/types/diff";
-import type { P4BlameLine, P4Connection, P4FileSource } from "@/types/p4";
+import type { P4File, P4BlameLine, P4Connection, P4FileSource } from "@/types/p4";
 import { createP4ReadCache } from "./p4-read-cache";
 
 const previewLifetime = 120_000;
 const diffs = createP4ReadCache<FileDiff>(16, previewLifetime, diff =>
-  diff.lines.reduce((size, line) => size + line.content.length, 0) <= 512 * 1024);
+  diff.lines.length <= 12_000 && diff.lines.reduce((size, line) => size + line.content.length, 0) <= 512 * 1024);
 const images = createP4ReadCache<ImagePair>(4, previewLifetime, pair =>
   (pair.before?.dataUrl?.length ?? 0) + (pair.after?.dataUrl?.length ?? 0) <= 2 * 1024 * 1024);
 const annotations = createP4ReadCache<P4BlameLine[]>(4, previewLifetime, lines =>
@@ -37,4 +37,16 @@ export function invalidatePreviews(connection: P4Connection) {
   diffs.invalidate(connection);
   images.invalidate(connection);
   annotations.invalidate(connection);
+}
+
+let warming = 0;
+export function prefetchVisible(files: P4File[], selected: string, load: (path: string, rev: string) => Promise<FileDiff>) {
+  const index = files.findIndex(file => file.depotPath === selected);
+  const candidates = index < 0 ? files : [...files.slice(index + 1), ...files.slice(0, index).reverse()];
+  for (const file of candidates) {
+    if (warming >= 2) break;
+    if (file.binary || !file.depotPath.startsWith("//") || !/^\d+$/.test(file.rev)) continue;
+    warming++;
+    void load(file.depotPath, file.rev).catch(() => {}).finally(() => { warming--; });
+  }
 }

@@ -1,3 +1,5 @@
+import { Presets } from "./workspace-lists";
+import type { P4Connection } from "@/types/p4";
 import type { PendingFile } from "./p4-pending-files";
 import type { P4Changelist } from "@/types/p4";
 import { cn } from "@/lib/utils";
@@ -9,7 +11,8 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/i18n";
 import { PreviewToggle } from "./p4-preview-controls";
 
-export function PendingHeader({ filter, changeFilter, showHistory, onToggleHistory, onCreate, diffHidden, onTogglePreview, extra, history }: {
+export function PendingHeader({ connection, filter, changeFilter, showHistory, onToggleHistory, onCreate, diffHidden, onTogglePreview, extra, history }: {
+  connection?: P4Connection | null;
   filter: string;
   changeFilter: (value: string) => void;
   showHistory?: boolean;
@@ -35,6 +38,7 @@ export function PendingHeader({ filter, changeFilter, showHistory, onToggleHisto
       <input type="search" className="min-w-0 flex-1 rounded border px-2 py-1 text-xs"
         aria-label={t(history ? "p4.searchCache" : "p4.filterPending")} placeholder={t(history ? "p4.searchCache" : "p4.filterPending")}
         value={filter} onChange={event => changeFilter(event.target.value)} />
+      <Presets connection={connection ?? null} kind="pending" criteria={{ query: filter }} apply={value => changeFilter(value.query)} />
       {filter && <Button size="xs" variant="ghost" onClick={() => changeFilter("")}>{t("p4.clearPending")}</Button>}
     </div>
   </>;

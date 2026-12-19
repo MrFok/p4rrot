@@ -28,6 +28,7 @@ import { depotBase, formatSyncCounts, P4_LOGIN, p4Api } from "@/lib/p4";
 import { notifyP4Error, p4ErrorNotice, p4SyncNotice } from "@/lib/p4-output-notice";
 import { interruptedSync, rejectedPaths, runWriteSteps, submitTargets, withOpenedLocations, type WriteResult, type WriteStep } from "./p4-write-results";
 import { sameRepoPath } from "@/lib/format";
+import { invalidatePreviews } from "@/lib/p4-preview-cache";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { repoTabId, type RepoTab } from "@/state/session";
 import { defaultChange, fileKey, finishPendingShelf, mergeOpenedFiles, pendingChangeDescription, refreshPendingSession, savePendingDescription, sameP4Connection, showP4OperationResult, shownFile, updateP4Session, usableP4Session, type PendingShelf, type P4ResolveRequest, type P4Session, type P4View } from "@/state/p4-session";
@@ -368,6 +369,9 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const submittedLoading = submittedBusy.has(`${activePerforceId}:list`) || submittedBusy.has(`${activePerforceId}:detail`);
   const [attempt, setAttempt] = useState(0);
   const reconnect = useCallback(() => {
+    if (sessionRef.current) {
+      invalidatePreviews(sessionRef.current.connection);
+    }
     reconnectTabs.current.add(activeTabRef.current.id);
     sessionRef.current = null;
     setLoading(true);
@@ -384,6 +388,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const current = cache.current.get(workspaceId);
     enterOffline(workspaceRoot, current?.connection);
     if (current) {
+      invalidatePreviews(current.connection);
       const view = current.view === "shelves" ? "pending" : current.view;
       setOfflineViews(previous => ({ ...previous, [workspaceId]: view }));
     }

@@ -4,6 +4,7 @@ import type { JumpTarget } from "@/lib/p4-navigation";
 import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import { WorkspaceSkeleton } from "@/components/skeletons";
 import { P4Offline } from "./p4-offline";
+import { FocusProvider } from "./focus-tabs";
 import { DiffTabHost } from "./p4-diff-tab";
 import { Button } from "@/components/ui/button";
 import { useWorkspacePick } from "@/state/workspace-context";
@@ -49,6 +50,7 @@ export function P4Workspace() {
 
   return (
     <div key={session.key} className="flex h-full min-h-0 flex-col">
+      <FocusProvider connection={connection}>
       <DiffTabHost view={view}>
         <Suspense fallback={<WorkspaceSkeleton />}>
           <P4Files onJump={setJump}>
@@ -70,6 +72,7 @@ export function P4Workspace() {
           </P4Files>
         </Suspense>
       </DiffTabHost>
+      </FocusProvider>
     </div>
   );
 }

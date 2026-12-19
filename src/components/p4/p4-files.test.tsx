@@ -1160,3 +1160,45 @@ it("forwards structured other-open and other-lock flags into the file tree", asy
   expect(lockedRow.querySelector('[aria-label="Locked by another user"]')).not.toBeNull();
   expect(lockedRow.querySelector('[aria-label="Opened by another user"]')).toBeNull();
 });
+
+it("shows only missing mapped heads on request and keeps a local selection without syncing", async () => {
+  const editor = vi.spyOn(gitApi, "openInEditor").mockResolvedValue(undefined);
+  const absent = "/workspace/never.txt";
+  actions.listDir.mockResolvedValue([entry("current.txt")]);
+  actions.status.mockResolvedValue([
+    { path: absent, mappedHead: true, status: "stale", haveRev: 0, headRev: 3 },
+    { path: "/workspace/gone.txt", mappedHead: true, status: "current", haveRev: 2, headRev: 2 },
+    { path: "/workspace/excluded.txt", mappedHead: false, status: "stale" },
+    { path: "/workspace/current.txt", mappedHead: true, status: "stale", haveRev: 1, headRev: 2, stale: true },
+  ]);
+  await render();
+  expect(rows(absent)).toHaveLength(0);
+  await clickFile("/workspace/current.txt");
+  const toggle = container.querySelector<HTMLButtonElement>('[role="checkbox"]')!;
+  await act(async () => toggle.click());
+  expect(container.querySelector("[data-file-view]")?.getAttribute("data-file-view")).toBe("/workspace/current.txt");
+  expect(rows("/workspace/current.txt")[0].textContent).toContain("Outdated");
+  expect(rows(absent)[0].textContent).toContain("Not synced");
+  expect(rows("/workspace/gone.txt")[0].textContent).toContain("Missing locally");
+  expect(rows("/workspace/excluded.txt")).toHaveLength(0);
+  await clickFile(absent);
+  await clickFile(absent, {}, "dblclick");
+  expect(editor).not.toHaveBeenCalled();
+  expect(navigation.sync).not.toHaveBeenCalled();
+  expect(container.querySelector("[data-file-history]")?.getAttribute("data-file-history")).toBe(absent);
+  await act(async () => toggle.click());
+  expect(rows(absent)).toHaveLength(0);
+});
+
+it("marks incomplete search results and distinguishes generated folders from inaccessible paths", async () => {
+  vi.useFakeTimers();
+  actions.search.mockResolvedValue({ hits: [entry("notes.txt")], generated: 2, skipped: 1, truncated: true, scope: "" });
+  await render();
+  const { type } = await treeSearch();
+  await type("notes");
+  await act(async () => vi.advanceTimersByTimeAsync(150));
+  expect(container.textContent).toContain("Incomplete results");
+  expect(container.textContent).toContain("2 generated folders");
+  expect(container.textContent).toContain("inaccessible paths");
+  expect(rows("/workspace/notes.txt")).toHaveLength(1);
+});

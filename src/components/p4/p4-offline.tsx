@@ -27,6 +27,9 @@ import { P4Diff } from "./p4-diff";
 import { useExpansion, useExpansionScope } from "@/state/use-p4-expansion";
 import { useDirectoryExpansion } from "./use-directory-expansion";
 import { localNavigation as navigation, localPath } from "./local-navigation";
+import { useContext } from "react";
+import { DiffTabHost } from "./p4-diff-tab";
+import { AddToFocus, FocusContext, FocusPanel, FocusProvider } from "./focus-tabs";
 import { TreeLayout, TreeToolbar } from "./tree-mode";
 import { usePanelGroupLayout } from "@/state/use-panel-group-layout";
 
@@ -43,12 +46,22 @@ function survivesListing(path: string, folder: string, files: P4DirEntry[]) {
 
 export function P4Offline() {
   const { activeTab } = useWorkspacePick(["activeTab"]);
-  return activeTab.kind === "repo" ? <LocalFiles key={activeTab.path} root={activeTab.path} /> : null;
+  const { offlineContext, view } = useP4Pick(["offlineContext", "view"]);
+  if (activeTab.kind !== "repo") return null;
+  const owner = offlineContext?.treeKey ?? offlineWorkspace(activeTab.path);
+  if (typeof owner === "string") return <LocalFiles key={activeTab.path} root={activeTab.path} />;
+  const connection = { server: "", stream: null, charset: "", ...owner };
+  return <div className="flex h-full min-h-0 flex-col">
+    <FocusProvider key={JSON.stringify(owner)} connection={connection}>
+      <DiffTabHost view={view}><LocalFiles root={activeTab.path} /></DiffTabHost>
+    </FocusProvider>
+  </div>;
 }
 
 function LocalFiles({ root }: { root: string }) {
   const { t } = useTranslation();
   const { view, setView, reconnectAndReview, offlineContext } = useP4Pick(["view", "setView", "reconnectAndReview", "offlineContext"]);
+  const focus = useContext(FocusContext);
   const cache = useTreeCache("workspace");
   const snapshot = offlineContext && cache?.get(offlineContext.treeKey);
   const folders = useMemo(() => new Map(Object.entries(snapshot?.entries ?? {}).map(([folder, files]) =>
@@ -144,14 +157,15 @@ function LocalFiles({ root }: { root: string }) {
   const parent = selected.slice(0, Math.max(0, selected.lastIndexOf("/"), selected.lastIndexOf("\\")));
   const available = entries[parent]?.some(file => !file.dir && file.path === selected);
   useEffect(() => onWorkspaceAction("checkout", () => {
-    if (available) void checkout(selected);
-  }), [available, checkout, selected]);
+    if (!focus?.active && available) void checkout(selected);
+  }), [available, checkout, selected, focus?.active]);
 
   const label = (path: string) => tracked.has(path) ? t("p4.needsReview") : t("p4.checkOut");
   const editor = (file: string) => void gitApi.openInEditor(joinRoot(root, file)).catch(() => toast.error(t("p4.editorFailed")));
   function menu(item: FileTreeEntry) {
     const path = joinRoot(root, item.path);
     return <ContextMenuContent>
+      <AddToFocus path={path} dir={item.dir} mode="workspace" />
       {!item.dir && <>
         <ContextMenuItem disabled={editing || edits.includes(item.path)} onSelect={() => void checkout(item.path)}>
           <FilePenIcon />{label(item.path)}
@@ -212,6 +226,12 @@ function LocalFiles({ root }: { root: string }) {
       </div> : !selected && <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">{t("p4.selectAFile")}</div>}
     </section>
   );
+  if (focus?.active) return <FocusPanel offline connection={focus.connection} reveal={item => {
+    focus.select();
+    setTreeHidden(false);
+    setQuery("");
+    reveal(item.path);
+  }} />;
   return <TreeLayout hidden={treeHidden} onShow={() => setTreeHidden(false)} previewHidden={collapsed}
     tree={
       <div className="absolute inset-0 flex min-h-0 flex-col">

@@ -1,3 +1,6 @@
+import { useWorkspaceSelect } from "@/state/workspace-context";
+import { p4Api } from "@/lib/p4";
+import { prefetchVisible } from "@/lib/p4-preview-cache";
 import { useHistoryCache } from "./p4-tree-cache";
 import { PreviewToggle } from "./p4-preview-controls";
 import { usePreviewHidden } from "./use-preview-hidden";
@@ -7,7 +10,7 @@ import { P4FilterMenu as FilterMenu, withCurrent } from "@/components/p4/p4-filt
 import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import type { P4StreamDiffRequest } from "@/types/p4-stream-specs";
 import { t, useTranslation } from "@/i18n";
-import { useLayoutEffect, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
 import { ChangelistColumns, ChangelistRow } from "./changelist-columns";
 import { ChangeNumber, SubmittedHistoryMarker } from "@/components/p4/change-badge";
@@ -22,6 +25,7 @@ import {
   ContextMenuContent,
   ContextMenuItem,
 } from "@/components/ui/context-menu";
+import { Presets } from "./workspace-lists";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { p4DisplayError } from "@/lib/p4-operation-preview";
@@ -97,6 +101,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
     return search.exact ? search.changes : mergeById(search.changes, localMatches);
   }, [localMatches, needle, remoteReady, search]);
   const hasMore = needle ? Boolean(remoteReady && search?.hasMore) : p4.submittedHasMore;
+  const [appliedFilter, setAppliedFilter] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const paging = useRef(false);
   const selectSubmitted = p4.selectSubmitted;
@@ -117,6 +122,12 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   }
   const [loadedDiff, setLoadedDiff] = useState<LoadedDiff | null>(saved?.loadedDiff ?? null);
   const revisionDiff = p4.revisionDiff;
+  const whitespace = useWorkspaceSelect(state => state.prefs.diffIgnoreWhitespace);
+  const onVisible = useCallback((rows: P4Changelist["files"]) => {
+    if (connection && !hidden && file && detail?.status === "submitted") {
+      prefetchVisible(rows, file, (path, rev) => p4Api.revisionDiff(connection, path, rev, whitespace));
+    }
+  }, [connection, hidden, file, detail, whitespace]);
   if (picked && !fileItem) setPicked(null);
   const current = fileItem && loadedDiff?.picked === picked && loadedDiff.read === revisionDiff ? loadedDiff : null;
   const diff = current?.diff ?? null;
@@ -156,9 +167,9 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
   }, [hidden, deferred, selectSubmitted]);
 
   useEffect(() => {
-    if (hidden || selectedSubmitted || submittedLoading || submitted.length === 0) return;
+    if (appliedFilter || hidden || selectedSubmitted || submittedLoading || submitted.length === 0) return;
     void selectSubmitted(submitted[0].id);
-  }, [hidden, selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
+  }, [appliedFilter, hidden, selectSubmitted, selectedSubmitted, submitted, submittedLoading]);
 
   useEffect(() => {
     if (hidden || !picked || !fileItem?.rev || current) return;
@@ -319,6 +330,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                 options={withCurrent(users, p4.submittedUser || currentUser)}
                 onOpen={ensureUsers}
                 onChange={(user) => {
+                  setAppliedFilter(false);
                   const client = user && user === p4.submittedUser ? p4.submittedClient : "";
                   setDeferred(null);
                   p4.setSubmittedFilter(user, client);
@@ -336,6 +348,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
                 )}
                 onOpen={() => ensureClients(p4.submittedUser)}
                 onChange={(client) => {
+                  setAppliedFilter(false);
                   setDeferred(null);
                   p4.setSubmittedFilter(p4.submittedUser, client);
                 }}
@@ -344,13 +357,25 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
             <div className="flex min-w-0 items-center gap-1">
               <Input
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => { setAppliedFilter(false); setQuery(event.target.value); }}
                 placeholder={t("p4.filterChangelists")}
                 className="h-8 min-w-0 flex-1"
               />
+              {!history && <Presets connection={connection} kind="submitted"
+                criteria={{ query, user: p4.submittedUser, client: p4.submittedClient }}
+                apply={preset => {
+                  setDeferred(null);
+                  setSearching(false);
+                  setAppliedFilter(true);
+                  setSearch(null);
+                  setQuery(preset.query);
+                  if (preset.user !== p4.submittedUser || preset.client !== p4.submittedClient)
+                    p4.setSubmittedFilter(preset.user ?? "", preset.client ?? "");
+                }} />}
               {!stacked && <PreviewToggle panel="p4-submitted-main" hidden={hidden} onToggle={() => setPreviewHidden(!hidden)} />}
             </div>
           </div>
+          {((needle && !remoteReady) || ((needle || appliedFilter) && hasMore)) && <p role="status" className="px-3 text-xs text-muted-foreground">{t("p4.lists.partial")}</p>}
           <div ref={listRef} className="relative min-h-0 flex-1 scroll-pt-7 overflow-auto px-1 pb-1" onScroll={onScroll}>
             <ChangelistColumns view="submitted">
             {changes.length === 0 ? (
@@ -439,7 +464,7 @@ export function P4Submitted({jump, onJumpHandled, history, historyScope, layout 
           </div>
         ) : <ResizablePanelGroup {...details} orientation={stacked ? "horizontal" : "vertical"} className="min-h-0 min-w-0">
           <ResizablePanel id="p4-submitted-files" defaultSize={stacked ? "34%" : "32%"} minSize={stacked ? "20%" : "88px"} maxSize={stacked ? "55%" : undefined}>
-            <P4ChangeFiles key={selectedSubmitted} detail={detail} file={file} loading={Boolean(selectedSubmitted && !detail)}
+            <P4ChangeFiles onVisible={onVisible} key={selectedSubmitted} detail={detail} file={file} loading={Boolean(selectedSubmitted && !detail)}
               onOpen={(path, revision) => void openP4File(connection, { kind: "revision", path, revision })}
               binaryPath={diff?.binary ? diff.path : undefined} onSelect={pickFile} onOverview={() => setPicked(null)}
               onStream={detail?.stream ? () => setStreamDiff({kind:"submitted", path:detail.stream!.path, change:detail.id}) : undefined} />

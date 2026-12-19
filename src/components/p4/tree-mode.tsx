@@ -56,13 +56,14 @@ export function TreeLayout({ hidden, onShow, previewHidden, tree, children, even
   </div>;
 }
 
-export function TreeToolbar({ mode, onMode, query, onQuery, inputProps, onHide, children }: {
+export function TreeToolbar({ mode, onMode, query, onQuery, inputProps, onHide, searchActions, children }: {
   mode: "depot" | "workspace";
   onMode?: (mode: "depot" | "workspace") => void;
   query: string;
   onQuery: (text: string) => void;
   inputProps?: Pick<ComponentProps<"input">, "ref" | "onKeyDown" | "title" | "aria-description" | "aria-invalid" | "aria-busy">;
   onHide: () => void;
+  searchActions?: ReactNode;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -87,6 +88,7 @@ export function TreeToolbar({ mode, onMode, query, onQuery, inputProps, onHide, 
               close();
             }
           }} />
+        {searchActions}
         <Button size="icon-xs" variant="ghost" aria-label={t("p4.closeSearch")} onClick={close}><XIcon /></Button>
       </> : <>
         <div className="mr-auto min-w-0 @max-[230px]:[&_button]:px-1 @max-[205px]:[&_button]:px-0.5">

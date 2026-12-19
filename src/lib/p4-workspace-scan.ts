@@ -35,7 +35,8 @@ export async function abortableScan<T>(signal: AbortSignal, id: string, read: ()
   }
 }
 
-type Owner = Pick<P4Connection, "root" | "port" | "user" | "client">;
+type Owner = Pick<P4Connection, "root" | "port" | "user" | "client"> &
+  Partial<Pick<P4Connection, "server" | "charset" | "stream">>;
 type Workspace = Owner | string;
 type Reminder = "edits" | "review";
 
@@ -69,7 +70,8 @@ export function offlineWorkspace(root: string): Workspace {
     const raw = localStorage.getItem("p4rrot.owner." + normalizeRepoPath(root));
     const owner = JSON.parse(raw ?? "null");
     if (owner && [owner.port, owner.user, owner.client].every(value => typeof value === "string" && value)) {
-      return { root, port: owner.port, user: owner.user, client: owner.client };
+      const { port, user, client, server, charset, stream } = owner;
+      return { root, port, user, client, server, charset, stream };
     }
   } catch {
     return root;
@@ -81,8 +83,8 @@ export function enterOffline(root: string, connection?: Owner) {
   const key = normalizeRepoPath(root);
   const ownerKey = "p4rrot.owner." + key;
   if (connection && sameRepoPath(connection.root, root)) {
-    const {port, user, client} = connection;
-    localStorage.setItem(ownerKey, JSON.stringify({port, user, client}));
+    const {port, user, client, server, charset, stream} = connection;
+    localStorage.setItem(ownerKey, JSON.stringify({port, user, client, server, charset, stream}));
   } else localStorage.removeItem(ownerKey);
   localStorage.setItem("p4rrot.offline.p4:" + key, "1");
 }

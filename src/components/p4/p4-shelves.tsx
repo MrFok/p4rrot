@@ -21,6 +21,7 @@ import { P4StreamDiffDialog } from "@/components/p4/p4-stream-work";
 import { FileStatusIcon } from "@/components/p4/file-status-icon";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
+import { Presets } from "./workspace-lists";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ChangelistColumns, ChangelistRow } from "./changelist-columns";
@@ -166,6 +167,13 @@ function ShelfBrowser() {
             </div>
             <div className="flex min-w-0 items-center gap-1">
               <Input aria-label={t("p4.filterChangelists")} placeholder={t("p4.filterChangelists")} value={query} onChange={event => setQuery(event.target.value)} className="h-8 min-w-0 flex-1" />
+              <Presets connection={connection} kind="shelves" criteria={{ query, user, client }} apply={preset => {
+                setQuery(preset.query);
+                setUser(preset.user ?? "");
+                setClient(preset.client ?? "");
+                setClients([]);
+                loaded.current.clientsFor = "";
+              }} />
               <HoverTip label={t("p4.refresh")}><Button type="button" size="icon-sm" variant="ghost" aria-label={t("p4.refresh")} disabled={loading} onClick={() => void load(user, client, null)}><RefreshCwIcon /></Button></HoverTip>
               <PreviewToggle panel="p4-shelves-detail" hidden={hidden} onToggle={() => setHidden(!hidden)} />
             </div>
@@ -194,6 +202,7 @@ function ShelfBrowser() {
                 <Button size="sm" variant="outline" onClick={() => void load(user, client, null)}>{t("common.retry")}</Button>
               </div>
             ) : !changes.length ? <p role="status" className="p-5 text-center text-xs text-muted-foreground">{t("p4.shelves.empty")}</p> : null}
+            {(needle || user || client) && page?.hasMore && <p role="status" className="px-2 text-xs text-muted-foreground">{t("p4.lists.partial")}</p>}
             {page?.hasMore ? <Button variant="ghost" size="sm" className="w-full" disabled={loading} onClick={() => void load(filter.current.user, filter.current.client, page.scannedThrough)}>{t("p4.shelves.more")}</Button> : null}
           </div>
         </div>

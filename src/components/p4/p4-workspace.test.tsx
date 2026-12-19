@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
 import { P4Workspace } from "./p4-workspace";
 
-const model = vi.hoisted(() => ({ view: "submitted", connection: { client: "sample" }, fail: true }));
+const model = vi.hoisted(() => ({ view: "submitted", connection: { client: "sample", user: "alice", root: "/project", port: "example:1666", server: "example", charset: "", stream: null }, fail: true }));
 vi.mock("@/state/p4-context", () => ({ useP4Pick: () => model }));
 vi.mock("@/state/workspace-context", () => ({ useWorkspacePick: () => ({}) }));
 vi.mock("./p4-files", () => ({

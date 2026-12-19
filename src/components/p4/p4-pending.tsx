@@ -529,10 +529,12 @@ export function P4Pending({ jump, onJumpHandled, showHistory, onToggleHistory }:
       <ResizablePanelGroup {...panels} {...diffShortcut} disabled={diffHidden} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="p4-pending-tree" defaultSize="42%" minSize="265px" maxSize="68%">
           <div className="absolute inset-0 flex min-h-0 flex-col">
-            <PendingHeader filter={filter} changeFilter={changeFilter} showHistory={showHistory} onToggleHistory={onToggleHistory}
+            <PendingHeader connection={p4.connection} filter={filter} changeFilter={changeFilter} showHistory={showHistory} onToggleHistory={onToggleHistory}
               onCreate={p4.busy ? undefined : () => setCreating(true)} diffHidden={diffHidden} onTogglePreview={() => setDiffHidden(!diffHidden)} />
             <div ref={setFileViewport} className={cn("min-h-0 flex-1 scroll-pt-7 overflow-auto px-1 pb-1", dragKind && "[&_*]:cursor-grabbing")}>
               <ChangelistColumns view="pending" expandable>
+                {filter && p4.pending.some(change => change.shelved && p4.pendingShelves[change.id]?.status !== "ready") &&
+                  <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("p4.lists.partial")}</p>}
                 {filter && !changes.length && <p role="status" className="p-3 text-sm text-muted-foreground">{t("p4.noPendingMatches")}</p>}
                 <div role="list" className="pt-1">
                   {changes.map((change) => {

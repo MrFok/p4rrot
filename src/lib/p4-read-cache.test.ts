@@ -192,3 +192,27 @@ it("bounds pending and settled reads by recency and absolute age, including a la
   await read("a");
   expect(load).toHaveBeenCalledTimes(5);
 });
+
+it("bounds speculative reads while scrolling and reuses warm revisions", async () => {
+  const { prefetchVisible } = await import("./p4-preview-cache");
+  const files = Array.from({ length: 10_000 }, (_, index) => ({
+    depotPath: "//depot/" + index, rev: "3", action: "edit", localPath: "", binary: false,
+    status: "edit", detail: "", shelved: false,
+  }));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  command.mockImplementation(async (_name, args) => {
+    await pending;
+    return { ...diff, path: (args as { depotPath: string }).depotPath };
+  });
+  const read = (path: string, rev: string) => p4Api.revisionDiff(connection, path, rev);
+  for (let i = 0; i < files.length; i += 20) {
+    prefetchVisible(files.slice(i, i + 20), files[0].depotPath, read);
+  }
+  expect(command).toHaveBeenCalledTimes(2);
+  release();
+  for (const file of files.slice(1, 3)) {
+    expect((await read(file.depotPath, file.rev)).path).toBe(file.depotPath);
+  }
+  expect(command).toHaveBeenCalledTimes(2);
+});

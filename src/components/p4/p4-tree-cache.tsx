@@ -4,7 +4,7 @@ import type { SubmittedSnapshot } from "./p4-submitted";
 import type { ChangeDraft } from "./p4-change-dialog";
 import type { P4Connection, P4Revision } from "@/types/p4";
 
-export type P4TreeEntry = FileTreeEntry & { ruleIgnored: boolean; p4Status: string };
+export type P4TreeEntry = FileTreeEntry & { missing?: boolean; outdated?: boolean; ruleIgnored: boolean; p4Status: string };
 type Snapshot = { entries: Record<string, P4TreeEntry[]>; epoch: number };
 type Trees = Record<"workspace" | "depot", WeakMap<P4Connection, Snapshot>>;
 

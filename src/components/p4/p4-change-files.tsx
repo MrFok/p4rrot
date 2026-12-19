@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ChangeItems, FileItems } from "./p4-menu-items";
 import { revealFile } from "@/lib/p4-navigation";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -81,7 +82,7 @@ export function ChangeMetadata({ meta }: { meta: P4Changelist }) {
 
 const fileRowHeight = 26;
 
-export function P4ChangeFiles({ detail, file, loading = false, binaryPath, onSelect, onOpen, onStream, onOverview }: {
+export function P4ChangeFiles({ detail, file, loading = false, binaryPath, onSelect, onOpen, onStream, onOverview, onVisible }: {
   detail: P4Changelist | null;
   file: string | null;
   loading?: boolean;
@@ -90,11 +91,29 @@ export function P4ChangeFiles({ detail, file, loading = false, binaryPath, onSel
   onOpen?: (path: string, revision: string) => void;
   onStream?: () => void;
   onOverview?: () => void;
+  onVisible?: (files: P4Changelist["files"]) => void;
 }) {
   useTranslation();
   const count = detail?.files.length ?? 0;
   const windowed = onOverview && count > 100;
-  const { viewportRef, start, end, before, after } = useWindowedRows(count, fileRowHeight);
+  const { viewportRef, viewport, start, end, before, after } = useWindowedRows(count, fileRowHeight);
+  useEffect(() => {
+    if (!windowed || !detail || !onVisible || !viewport) return;
+    const rows = detail.files;
+    let timer: number;
+    function schedule() {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!viewport?.clientHeight) return;
+        const first = Math.floor(viewport.scrollTop / fileRowHeight);
+        const last = Math.ceil((viewport.scrollTop + viewport.clientHeight) / fileRowHeight);
+        onVisible?.(rows.slice(first, last));
+      }, 160);
+    }
+    schedule();
+    viewport.addEventListener("scroll", schedule, { passive: true });
+    return () => { clearTimeout(timer); viewport.removeEventListener("scroll", schedule); };
+  }, [windowed, viewport, detail, onVisible]);
   const files = windowed ? detail?.files.slice(start, end) : detail?.files;
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
