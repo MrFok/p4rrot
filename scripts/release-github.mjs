@@ -1,5 +1,5 @@
 import { checkVersions, parseReleaseTag, validateReleaseVersion } from "./release-version.mjs";
-import { createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 export function assertReleaseOwner({ eventName, ref, actor, triggeringActor, owner }) {
@@ -141,28 +141,41 @@ function requireAsset(assets, name) {
   return matches[0];
 }
 
-export function validateUpdaterSignature(value, { version, publicKey } = {}) {
+export function updaterPublicPacket(publicKey) {
+  const encoded = publicKey?.trim() ?? "";
+  const decoded = Buffer.from(encoded, "base64");
+  const lines = decoded.toString("utf8").trimEnd().split(/\r?\n/);
+  const packet = Buffer.from(lines[1] ?? "", "base64");
+  if (decoded.toString("base64") !== encoded || lines.length !== 2 || !lines[0].startsWith("untrusted comment: ")
+    || packet.toString("base64") !== lines[1] || packet.length !== 42 || !packet.subarray(0, 2).equals(Buffer.from("Ed"))) {
+    throw new Error("Invalid configured public key for the Tauri updater.");
+  }
+  return packet;
+}
+
+export function validateUpdaterSignature(value, { version, publicKey, installer } = {}) {
   const signature = value.trim();
   if (signature.length > 16384 || !/^[A-Za-z0-9+/]+={0,2}$/.test(signature)) {
     throw new Error("Invalid Tauri updater signature encoding.");
   }
-  const lines = Buffer.from(signature, "base64").toString("utf8").trim().split(/\r?\n/);
+  const decoded = Buffer.from(signature, "base64");
+  const lines = decoded.toString("utf8").trimEnd().split(/\r?\n/);
   const packet = Buffer.from(lines[1] ?? "", "base64");
   const globalSignature = Buffer.from(lines[3] ?? "", "base64");
-  if (lines.length !== 4 || !lines[0].startsWith("untrusted comment: ")
+  if (decoded.toString("base64") !== signature || packet.toString("base64") !== lines[1]
+    || globalSignature.toString("base64") !== lines[3] || lines.length !== 4 || !lines[0].startsWith("untrusted comment: ")
     || !lines[2].startsWith("trusted comment: ") || packet.length !== 74
-    || !["Ed", "ED"].includes(packet.subarray(0, 2).toString("ascii")) || globalSignature.length !== 64) {
+    || !["Ed", "ED"].includes(packet.subarray(0, 2).toString("latin1")) || globalSignature.length !== 64) {
     throw new Error("Invalid Tauri updater signature format.");
   }
   const trustedComment = lines[2].slice("trusted comment: ".length);
-  const signedVersions = trustedComment.split("\t").filter((field) => field.startsWith("version:"));
+  const fields = trustedComment.split("\t");
+  const signedVersions = fields.filter((field) => field.startsWith("version:"));
   if (!version || signedVersions.length !== 1 || signedVersions[0] !== `version:${version}`) {
     throw new Error("Updater signature is not bound to the requested release version.");
   }
-  const publicLines = Buffer.from(publicKey ?? "", "base64").toString("utf8").trim().split(/\r?\n/);
-  const publicPacket = Buffer.from(publicLines[1] ?? "", "base64");
-  if (publicPacket.length !== 42 || publicPacket.subarray(0, 2).toString("ascii") !== "Ed"
-    || !packet.subarray(2, 10).equals(publicPacket.subarray(2, 10))) {
+  const publicPacket = updaterPublicPacket(publicKey);
+  if (!packet.subarray(2, 10).equals(publicPacket.subarray(2, 10))) {
     throw new Error("Updater signature does not match the configured public key.");
   }
   const key = createPublicKey({
@@ -172,6 +185,17 @@ export function validateUpdaterSignature(value, { version, publicKey } = {}) {
   const signedComment = Buffer.concat([packet.subarray(10), Buffer.from(trustedComment, "utf8")]);
   if (!verify(null, signedComment, key, globalSignature)) {
     throw new Error("Updater signature version binding failed cryptographic verification.");
+  }
+  if (installer !== undefined) {
+    const filenames = fields.filter((field) => field.startsWith("file:"));
+    if (filenames.length !== 1 || filenames[0] !== `file:${installer.name}`) {
+      throw new Error("Updater signature does not match the installer filename.");
+    }
+    // Modern minisign ED packets sign the BLAKE2b-512 digest of the installer.
+    if (!installer.data.length || !packet.subarray(0, 2).equals(Buffer.from("ED"))
+      || !verify(null, createHash("blake2b512").update(installer.data).digest(), key, packet.subarray(10))) {
+      throw new Error("Updater signature does not verify the installer.");
+    }
   }
   return signature;
 }

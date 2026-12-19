@@ -1,0 +1,142 @@
+name: p4rrot Windows update
+run-name: p4rrot ${{ inputs.version }} (${{ inputs.dry_run && 'validate' || 'publish' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New stable version including v (vX.Y.Z)"
+        required: true
+        type: string
+      notes:
+        description: "Release notes shown in p4rrot and on GitHub"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate only, without signing or publishing"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p4rrot-windows-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.version }}
+  RELEASE_NOTES: ${{ inputs.notes }}
+  TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+
+jobs:
+  validate:
+    if: >-
+      github.repository == 'MrFok/p4rrot' &&
+      github.ref == 'refs/heads/p4rrot' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check source, version and public key
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { preflight } = await import(process.env.GITHUB_WORKSPACE + '/scripts/release-p4rrot.mjs');
+            await preflight({ github, context, tag: process.env.RELEASE_TAG, publicKey: process.env.TAURI_UPDATER_PUBLIC_KEY, notes: process.env.RELEASE_NOTES });
+      - run: npm ci --ignore-scripts
+      - run: npm test -- scripts/release-p4rrot.test.ts scripts/release-version.test.ts scripts/release-github.test.ts
+
+  sign:
+    needs: validate
+    if: >-
+      inputs.dry_run == false &&
+      github.triggering_actor == github.repository_owner
+    environment: p4rrot-release
+    runs-on: windows-2025
+    timeout-minutes: 90
+    outputs:
+      artifact_id: ${{ steps.package.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Recheck source and prepare Tauri overlay
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { pathToFileURL } = require('node:url');
+            const { join } = require('node:path');
+            const { writeFile } = require('node:fs/promises');
+            const { preflight } = await import(pathToFileURL(join(process.env.GITHUB_WORKSPACE, 'scripts/release-p4rrot.mjs')).href);
+            const config = await preflight({ github, context, tag: process.env.RELEASE_TAG, publicKey: process.env.TAURI_UPDATER_PUBLIC_KEY, notes: process.env.RELEASE_NOTES });
+            await writeFile(join(process.env.RUNNER_TEMP, 'updater.json'), JSON.stringify(config));
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+      - run: rustup default stable
+      - run: node scripts/release-version.mjs set "$env:RELEASE_TAG"
+      - run: npm ci
+      - run: npm run check:version
+      - name: Build signed Windows x64 NSIS update
+        env:
+          VITE_P4RROT_RELEASE_NOTES: ${{ inputs.notes }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY -or !$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            throw 'Both protected updater signing secrets are required.'
+          }
+          $overlay = Join-Path $env:RUNNER_TEMP 'updater.json'
+          npm run build -- --ci --target x86_64-pc-windows-msvc --bundles nsis --config "$overlay" -- --locked
+      - id: package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p4rrot-nsis-${{ github.run_attempt }}
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_x64-setup.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_x64-setup.exe.sig
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: sign
+    if: >-
+      inputs.dry_run == false &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact_id }}
+          path: ${{ runner.temp }}/nsis
+          merge-multiple: true
+      - name: Verify installer, upload draft and publish latest.json
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { publishRelease } = await import(process.env.GITHUB_WORKSPACE + '/scripts/release-p4rrot.mjs');
+            await publishRelease({
+              github, context, tag: process.env.RELEASE_TAG, publicKey: process.env.TAURI_UPDATER_PUBLIC_KEY,
+              directory: process.env.RUNNER_TEMP + '/nsis', notes: process.env.RELEASE_NOTES,
+            });
