@@ -1,5 +1,10 @@
 import { p4ComparisonDiff, type P4Comparison } from "@/lib/p4-comparison";
+import { descriptions, invalidateJobs, jobChanges, jobDetail, submittedJobs } from "./p4-job-cache";
+import { invalidatePreviews, readAnnotations, readImagePair, readPreview } from "./p4-preview-cache";
+import { errorCode } from "./native-error";
 import { Channel, Resource, invoke } from "@tauri-apps/api/core";
+import { activityApi } from "./activity";
+import { abortableScan } from "./p4-workspace-scan";
 import type { ReviewReport, ReviewRequest } from "@/types/p4-presubmit";
 import { t } from "@/i18n";
 import type {
@@ -40,6 +45,7 @@ import type {
   P4OpenResult,
   P4OpenedDiff,
   P4Preview,
+  P4ShelfComparison,
   P4ResolveView,
   P4SyncResult,
   P4SyncSummary,
@@ -66,11 +72,40 @@ export const cancelReview = (runId: string) => invoke<void>("p4_presubmit_cancel
 
 export { isP4Missing, subscribeP4Availability } from "./executable-availability";
 
-function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+function invalidateReads(connection: P4Connection) {
+  invalidatePreviews(connection);
+  invalidateJobs(connection);
+}
+
+function call<T>(command: string, args?: Record<string, unknown> & { connection?: P4Connection }): Promise<T> {
   return invoke<T>(command, args).then((result) => {
     if (command === "p4_open") reportP4Availability(true);
     return result;
-  }).catch(reportP4Error);
+  }).catch(error => {
+    if (args?.connection && errorCode(error) === "p4LoginRequired") invalidateReads(args.connection);
+    return reportP4Error(error);
+  });
+}
+
+async function updateChangelist<T>(command: string, args: Record<string, unknown> & { connection: P4Connection }) {
+  invalidateJobs(args.connection, true);
+  try {
+    return await call<T>(command, args);
+  } finally {
+    // A failed submit can still have saved the changelist and its fixes.
+    invalidateJobs(args.connection, true);
+  }
+}
+
+async function updateWorkspace(command: string, args: Record<string, unknown> & { connection: P4Connection }) {
+  invalidateReads(args.connection);
+  try {
+    const next = await call<P4Connection>(command, args);
+    invalidateReads(next);
+    return next;
+  } finally {
+    invalidateReads(args.connection);
+  }
 }
 
 async function readWithPreview<T, P>(command: string, args: Record<string, unknown>, onPreview?: (partial: P) => void) {
@@ -87,7 +122,8 @@ export const p4Api = {
   previewStreamWork: (connection: P4Connection, request: P4StreamWorkRequest) => call<P4StreamWorkPreview>("p4_preview_stream_work", {connection, request}),
   applyStreamWork: (connection: P4Connection, request: P4StreamWorkRequest, fingerprint: string) => call<P4StreamWork>("p4_apply_stream_work", {connection, request, fingerprint}),
   streamChangeDiff: (connection: P4Connection, request: P4StreamDiffRequest, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_stream_change_diff", {connection, request, ignoreWhitespace}),
+    readPreview(connection, { kind: "stream", request }, ignoreWhitespace, () =>
+      call<FileDiff>("p4_stream_change_diff", {connection, request, ignoreWhitespace})),
 
   newStreamSpec: (connection: P4Connection, setup: P4StreamSetup) => call<P4StreamSpec>("p4_new_stream_spec", {connection, setup}),
   readStreamSpec: (connection: P4Connection, path: string) => call<P4StreamSpec>("p4_read_stream_spec", {connection, path}),
@@ -102,18 +138,30 @@ export const p4Api = {
   labelFiles: (connection: P4Connection, name: string) => call<P4LabelFiles>("p4_label_files", {connection, name}),
   previewLabelTag: (connection: P4Connection, request: P4LabelTagRequest) => call<P4LabelTagPreview>("p4_preview_label_tag", {connection, request}),
   applyLabelTag: (connection: P4Connection, request: P4LabelTagRequest, fingerprint: string) => call<string>("p4_apply_label_tag", {connection, request, fingerprint}),
-  open: (path: string, onPreview?: (partial: Extract<P4OpenResult, {status: "ready"}>) => void) =>
-    readWithPreview<P4OpenResult, Extract<P4OpenResult, {status: "ready"}>>("p4_open", { path }, onPreview),
+  open: async (path: string, onPreview?: (partial: Extract<P4OpenResult, {status: "ready"}>) => void) => {
+    const result = await readWithPreview<P4OpenResult, Extract<P4OpenResult, {status: "ready"}>>("p4_open", { path },
+      onPreview && (partial => {
+        invalidateReads(partial.connection);
+        onPreview(partial);
+      }));
+    invalidateReads(result.connection);
+    return result;
+  },
   pendingFiles: (connection: P4Connection, paths: string[]) => call<{ change: string; file: P4File }[]>("p4_pending_files", { connection, paths }),
-  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void) =>
-    readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection }, onPreview),
+  refreshPending: (connection: P4Connection, onPreview?: (partial: P4Changelist[]) => void) => {
+    invalidateReads(connection);
+    return readWithPreview<P4Changelist[], P4Changelist[]>("p4_refresh_pending", { connection }, onPreview);
+  },
   submitted: (
     connection: P4Connection,
     user: string,
     client: string,
     limit = 50,
     before?: number | null,
-  ) => call<P4ChangePage>("p4_submitted", { connection, user, client, limit, before: before ?? null }),
+  ) => {
+    if (before == null) invalidateJobs(connection);
+    return call<P4ChangePage>("p4_submitted", { connection, user, client, limit, before: before ?? null });
+  },
   searchSubmitted: (
     connection: P4Connection,
     user: string,
@@ -136,19 +184,25 @@ export const p4Api = {
   listClients: (connection: P4Connection, user: string) =>
     call<string[]>("p4_list_clients", { connection, user }),
   describe: (connection: P4Connection, changeId: string) =>
-    call<P4Describe>("p4_describe", { connection, changeId }),
+    descriptions.read(connection, changeId, () => call<P4Describe>("p4_describe", { connection, changeId })),
   openedDiff: (connection: P4Connection, path: string, ignoreWhitespace = false) =>
     call<P4OpenedDiff>("p4_opened_diff", { connection, path, ignoreWhitespace }),
   revisionTargets: (connection: P4Connection, changeId: string) => call<string[]>("p4_revision_targets", { connection, changeId }),
   shelfDiff: (connection: P4Connection, depotPath: string, changeId: string, ignoreWhitespace = false) =>
     call<P4Preview>("p4_shelf_diff", { connection, depotPath, changeId, ignoreWhitespace }),
-  imagePair: (connection: P4Connection, source: P4FileSource) => call<ImagePair>("p4_image_pair", {connection, source}),
-  annotate: (connection: P4Connection, depotPath: string, revision: string) => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision }),
+  compareShelf: (connection: P4Connection, depotPath: string, changeId: string) =>
+    call<P4ShelfComparison>("p4_compare_shelf", { connection, depotPath, changeId }),
+  imagePair: (connection: P4Connection, source: P4FileSource) =>
+    readImagePair(connection, source, () => call<ImagePair>("p4_image_pair", {connection, source})),
+  annotate: (connection: P4Connection, depotPath: string, revision: string) =>
+    readAnnotations(connection, depotPath, revision, () => call<P4BlameLine[]>("p4_annotate", { connection, depotPath, revision })),
   compareFiles: (connection: P4Connection, request: P4CompareRequest, ignoreWhitespace = false) =>
-    call<P4Comparison>("p4_compare_files", { connection, request, ignoreWhitespace })
-      .then((result) => p4ComparisonDiff(result, ignoreWhitespace)),
+    readPreview(connection, { kind: "compare", request }, ignoreWhitespace, () =>
+      call<P4Comparison>("p4_compare_files", { connection, request, ignoreWhitespace })
+        .then((result) => p4ComparisonDiff(result, ignoreWhitespace))),
   revisionDiff: (connection: P4Connection, depotPath: string, rev: string, ignoreWhitespace = false) =>
-    call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace }),
+    readPreview(connection, { kind: "revision", path: depotPath, revision: rev }, ignoreWhitespace, () =>
+      call<FileDiff>("p4_revision_diff", { connection, depotPath, rev, ignoreWhitespace })),
   filelog: (connection: P4Connection, path: string, cursor: P4HistoryCursor | null = null) =>
     call<P4RevisionPage>("p4_filelog", { connection, path, cursor }),
   pathHistory: (connection: P4Connection, path: string, request: P4PathHistoryRequest) =>
@@ -161,8 +215,18 @@ export const p4Api = {
     call<P4DirEntry[]>("p4_list_depot", { connection, path }),
   listingStatus: (connection: P4Connection, directory: string, depot: boolean) =>
     call<P4EntryStatus[]>("p4_listing_status", { connection, directory, depot }),
-  searchDepot: (connection: P4Connection, query: string) =>
-    call<P4FileSearch>("p4_search_depot", { connection, query }),
+  async searchDepot(connection: P4Connection, query: string, signal?: AbortSignal) {
+    if (!signal) return call<P4FileSearch>("p4_search_depot", { connection, query });
+    signal.throwIfAborted();
+    const activityId = crypto.randomUUID();
+    const reservation = await activityApi.reserve(activityId);
+    try {
+      return await abortableScan(signal, activityId, () =>
+        call<P4FileSearch>("p4_search_depot", { connection, query, activityId }));
+    } finally {
+      await reservation.close().catch(() => {});
+    }
+  },
   cancelDepotSearch: (connection: P4Connection) => call<void>("p4_cancel_depot_search", { connection }),
   openWorkspaceSearch: async (connection: P4Connection, query: string) => {
     const rid = await call<number>("p4_open_workspace_search", {connection, query});
@@ -178,28 +242,28 @@ export const p4Api = {
       },
     };
   },
-  applySwitch: (connection: P4Connection, request: P4SwitchRequest) => call<P4Connection>("p4_apply_switch", {connection, request}),
+  applySwitch: (connection: P4Connection, request: P4SwitchRequest) => updateWorkspace("p4_apply_switch", {connection, request}),
   workspaceSettings: (connection: P4Connection) => call<P4WorkspaceSettings>("p4_workspace_settings", {connection}),
   saveWorkspace: (connection: P4Connection, edit: P4WorkspaceEdit, fingerprint: string) =>
-    call<P4Connection>("p4_save_workspace", { connection, edit, fingerprint }),
+    updateWorkspace("p4_save_workspace", { connection, edit, fingerprint }),
   submittedJobs: (connection: P4Connection, changeId: string) =>
-    call<P4JobPage>("p4_submitted_jobs", { connection, changeId }),
+    submittedJobs.read(connection, changeId, () => call<P4JobPage>("p4_submitted_jobs", { connection, changeId })),
   changeJobs: (connection: P4Connection, changeId: string) =>
     call<P4ChangeJobs>("p4_change_jobs", { connection, changeId }),
   jobDetail: (connection: P4Connection, id: string) =>
-    call<P4JobDetail>("p4_job_detail", { connection, id }),
+    jobDetail.read(connection, id, () => call<P4JobDetail>("p4_job_detail", { connection, id })),
   jobChanges: (connection: P4Connection, id: string) =>
-    call<string[]>("p4_job_changes", { connection, id }),
+    jobChanges.read(connection, id, () => call<string[]>("p4_job_changes", { connection, id })),
   searchJobs: (connection: P4Connection, query: string) =>
     call<P4JobPage>("p4_search_jobs", { connection, query }),
   submit: (connection: P4Connection, changeId: string, description: string, jobs: P4JobEdit | undefined, selection: SubmitSelection) =>
-    call<void>("p4_submit", { connection, changeId, description, jobs, selection }),
+    updateChangelist<void>("p4_submit", { connection, changeId, description, jobs, selection }),
   saveChange: (connection: P4Connection, changeId: string, description: string, jobs?: P4JobEdit) =>
-    call<string>("p4_save_change", { connection, changeId, description, jobs }),
+    updateChangelist<string>("p4_save_change", { connection, changeId, description, jobs }),
   newChange: (connection: P4Connection, description: string) =>
-    call<string>("p4_new_change", { connection, description }),
+    updateChangelist<string>("p4_new_change", { connection, description }),
   deleteChange: (connection: P4Connection, changeId: string) =>
-    call<void>("p4_delete_change", { connection, changeId }),
+    updateChangelist<void>("p4_delete_change", { connection, changeId }),
   moveFile: (connection: P4Connection, source: string, destination: string) =>
     call<void>("p4_move_file", { connection, source, destination }),
   reopen: (connection: P4Connection, changeId: string, files: string[]) =>
@@ -208,7 +272,7 @@ export const p4Api = {
     call<void>("p4_revert", { connection, files, wipe: wipe ?? null }),
   revertUnchanged: (connection: P4Connection, scope: {changeId?:string; paths?:string[]} = {}) => call<void>("p4_revert_unchanged", { connection, changeId:scope.changeId ?? null, paths:scope.paths ?? [] }),
   submitShelf: (connection: P4Connection, changeId: string, description: string, fingerprint: string, jobs?: P4JobEdit) =>
-    call<void>("p4_submit_shelf", { connection, changeId, description, fingerprint, jobs }),
+    updateChangelist<void>("p4_submit_shelf", { connection, changeId, description, fingerprint, jobs }),
   shelve: (connection: P4Connection, changeId: string, files: string[], fingerprint?: string, wholeChange = false, expectedStream: P4Changelist["stream"] = null) =>
     call<void>("p4_shelve", { connection, changeId, files, fingerprint, wholeChange, expectedStream }),
   deleteShelf: (connection: P4Connection, changeId: string, fingerprint: string) =>
@@ -250,8 +314,10 @@ export const p4Api = {
     call<string>("p4_apply_reconcile", { connection, files, changeId, fingerprint, scopes }),
   fileAction: (connection: P4Connection, action: "edit" | "add" | "delete" | "lock" | "unlock", paths: string[], changeId?: string) =>
     call<void>("p4_file_action", { connection, action, paths, changeId: changeId ?? null }),
-  login: (connection: P4Connection, password: string, code = "") =>
-    call<"ready" | "codeRequired">("p4_login", { connection, password, code }),
+  login: (connection: P4Connection, password: string, code = "") => {
+    invalidateReads(connection);
+    return call<"ready" | "codeRequired">("p4_login", { connection, password, code }).finally(() => invalidateReads(connection));
+  },
   offlineList: (root: string, relative: string) => call<P4DirEntry[]>("p4_offline_list", { root, relative }),
   offlineEdit: (root: string, relative: string) => call<void>("p4_offline_edit", { root, relative }),
   checkConnection: (auth: P4Auth) => call<P4CheckedConnection>("p4_check_connection", { auth }),

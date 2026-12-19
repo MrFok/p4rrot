@@ -283,11 +283,21 @@ export interface P4RevisionPage { revisions: P4Revision[]; next: P4HistoryCursor
 export type P4FileVersion = { kind: "revision"; depotPath: string; revision: string } | { kind: "workspace" };
 export interface P4CompareRequest { path: string; base: P4FileVersion; head: P4FileVersion }
 
+export interface P4ShelfComparison {
+  action: string;
+  workspaceMissing: boolean;
+  binary: boolean;
+  shelf: string | null;
+  workspace: string | null;
+  fingerprint: string;
+}
+
 export interface P4BlameLine { line: number; change: string; user: string; time: string; content: string }
 
 export type P4FileSource =
   | { kind: "opened"; path: string }
   | { kind: "shelf"; path: string; changeId: string }
+  | { kind: "shelfWorkspace"; path: string; changeId: string; swapped: boolean; fingerprint: string }
   | { kind: "revision"; path: string; revision: string }
   | { kind: "compare"; request: P4CompareRequest }
   | { kind: "resolve"; path: string }
@@ -311,6 +321,7 @@ export interface P4CleanPreview {files: P4CleanFile[]; fingerprint: string}
 export interface P4AutoResolveSummary { resolved: number; remaining: number; failed: boolean }
 export interface P4SyncSummary {
   failed: boolean;
+  interruptedBatch?: [start: number, endExclusive: number];
   updated: number;
   added: number;
   deleted: number;

@@ -5,6 +5,7 @@ import { P4LoginDialog } from "@/components/p4/p4-login-dialog";
 import { P4SwitchDialog, P4SwitchUpdateDialog } from "@/components/p4/p4-switch-dialog";
 import { P4IntegrationDialog } from "@/components/p4/p4-integration-dialog";
 import { P4WorkspaceDialog } from "@/components/p4/p4-workspace-dialog";
+import { P4WriteResultDialog } from "@/components/p4/p4-write-result-dialog";
 import { useContext } from "react";
 import { P4DialogContext } from "@/state/p4-dialogs";
 import { useP4Pick } from "@/state/p4-context";
@@ -22,6 +23,7 @@ export function P4DialogHost() {
     {scan && connection && <P4WorkspaceScanDialog key={scan.key} operation={scan.operation} scope={scan.scope} onClose={scan.close} />}
     {switchStream && <P4SwitchDialog key={JSON.stringify([connection,switchStream.target])} initialTarget={switchStream.target} onClose={switchStream.close} />}
     {update && <P4SwitchUpdateDialog stream={update.stream} disabled={update.disabled} onClose={update.close} onUpdate={update.apply} />}
+    {dialogs.result && <P4WriteResultDialog {...dialogs.result} />}
     {login && <P4LoginDialog key={JSON.stringify(login.connection)} {...login} />}
   </>;
 }

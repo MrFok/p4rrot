@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { invoke } from "@tauri-apps/api/core";
+import { activityApi } from "./activity";
 import { isP4Missing, P4_MISSING, p4Api, relativeToRoot, subscribeP4Availability, syncSummary } from "./p4";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
@@ -8,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undef
 const initialLanguage = i18n.language;
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await i18n.changeLanguage(initialLanguage);
 });
@@ -33,6 +35,40 @@ it("keeps case-sensitive workspace boundaries and rejects parent traversal", () 
   expect(relativeToRoot("/work/client", "/work/client/../outside.txt", false)).toBe("");
   expect(relativeToRoot("/work/client", "/work/client/a\\b.txt", false)).toBe("a\\b.txt");
   expect(relativeToRoot("C:\\work\\client", "c:/WORK/client/src/file.txt", true)).toBe("src/file.txt");
+});
+
+it("cancels only the individual Depot request even with two searches in one workspace", async () => {
+  const connection = { root: "/work", port: "server", user: "alice", client: "sample", charset: "", stream: null, server: "" };
+  const close = vi.fn().mockResolvedValue(undefined);
+  const reserve = vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+  const cancel = vi.spyOn(activityApi, "cancel").mockResolvedValue(true);
+  const first = new AbortController();
+  const second = new AbortController();
+  const pending = p4Api.searchDepot(connection, "old", first.signal);
+  const replacement = p4Api.searchDepot(connection, "new", second.signal);
+  await Promise.resolve();
+  const [[activityId], [other]] = reserve.mock.calls;
+  expect(activityId).not.toBe(other);
+  expect(invoke).toHaveBeenCalledWith("p4_search_depot", { connection, query: "old", activityId });
+  expect(invoke).toHaveBeenCalledWith("p4_search_depot", { connection, query: "new", activityId: other });
+  first.abort();
+  await Promise.all([pending, replacement]);
+  second.abort();
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(activityId);
+  expect(close).toHaveBeenCalledTimes(2);
+});
+
+it("releases an obsolete reservation without starting a Depot command", async () => {
+  const connection = { root: "/work", port: "server", user: "alice", client: "sample", charset: "", stream: null, server: "" };
+  const close = vi.fn().mockResolvedValue(undefined);
+  vi.spyOn(activityApi, "reserve").mockResolvedValue({ close });
+  vi.mocked(invoke).mockClear();
+  const controller = new AbortController();
+  const pending = p4Api.searchDepot(connection, "queued", controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toBe(controller.signal.reason);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it("cancels only the depot search belonging to the supplied connection", async () => {

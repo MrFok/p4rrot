@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { gitApi } from "@/lib/git";
+import { errorCode } from "@/lib/native-error";
+import { t } from "@/i18n";
 import type { FileSource } from "@/types/git";
 import type { P4Connection, P4FileSource } from "@/types/p4";
 
@@ -16,7 +18,12 @@ export function openDiffEditor(source: DiffToolSource, line: number | null, edit
 }
 
 export function openExternalDiff(source: DiffToolSource, fingerprint?: string, useP4Merge?: boolean) {
-  return source.kind === "git"
-    ? gitApi.openDifftool(source.repoPath, source.source)
-    : invoke<void>("open_diff_document", { source, line: null, externalDiff: true, fingerprint, useP4Merge });
+  if (source.kind === "git") return gitApi.openDifftool(source.repoPath, source.source);
+  return invoke<void>("open_diff_document", { source, line: null, externalDiff: true, fingerprint, useP4Merge })
+    .catch(reason => {
+      if (source.kind === "perforce" && source.source.kind === "shelfWorkspace" && errorCode(reason) === "staleReview") {
+        throw new Error(t("common.staleComparison"));
+      }
+      throw reason;
+    });
 }

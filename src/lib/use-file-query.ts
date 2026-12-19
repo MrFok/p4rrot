@@ -3,12 +3,10 @@ import { useEffect, useRef, useState } from "react";
 export function useFileQuery<T>(
   scope: string,
   query: string,
-  run: (query: string) => Promise<T>,
+  run: (query: string, signal: AbortSignal) => Promise<T>,
   delay = 200,
 ) {
-  const [result, setResult] = useState<{ scope: string; query: string; value: T } | null>(null);
-  const [pending, setPending] = useState(false);
-  const [settled, setSettled] = useState("");
+  const [result, setResult] = useState<{ scope: string; query: string; value: T | null } | null>(null);
   const runRef = useRef(run);
   const needle = query.trim();
   useEffect(() => {
@@ -17,31 +15,22 @@ export function useFileQuery<T>(
 
   useEffect(() => {
     if (!needle || !scope) return;
-    let live = true;
-    const timer = window.setTimeout(() => {
-      setPending(true);
-      void runRef
-        .current(needle)
-        .then((value) => {
-          if (live) setResult({ scope, query: needle, value });
-        })
-        .catch(() => {
-          if (live) setSettled(`${scope}\n${needle}`);
-        })
-        .finally(() => {
-          if (live) setPending(false);
-        });
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const value = await runRef.current(needle, controller.signal).catch(() => null);
+      if (!controller.signal.aborted) setResult({ scope, query: needle, value });
     }, delay);
     return () => {
-      live = false;
       window.clearTimeout(timer);
+      controller.abort();
+      setResult(null);
     };
   }, [needle, scope, delay]);
 
   const current = result?.query === needle && result.scope === scope;
   return {
     active: needle.length > 0,
-    searching: needle.length > 0 && settled !== `${scope}\n${needle}` && (pending || !current),
+    searching: needle.length > 0 && !current,
     result: current && result ? result.value : null,
   };
 }
