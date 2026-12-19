@@ -76,6 +76,15 @@ impl SaveQueue {
         Ok(())
     }
 
+    pub fn flush(&self) -> AppResult<()> {
+        let (done, wait) = std::sync::mpsc::channel();
+        self.enqueue(SaveKind::Preferences, move || {
+            let _ = done.send(());
+        })?;
+        wait.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| AppError::msg("Workspace saves have not finished."))
+    }
+
     pub fn finish(&self) {
         let (lock, ready) = &*self.pending;
         lock.lock().unwrap().closing = true;

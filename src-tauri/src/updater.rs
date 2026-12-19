@@ -11,9 +11,33 @@ use crate::network::HttpPolicy;
 
 mod release;
 
-const UPDATE_ENDPOINT: &str = "https://rebaseraven.flyandnotdown.com/updates/latest.json";
-const LEGACY_UPDATE_ENDPOINT: &str =
-    "https://github.com/FlyAndNotDown/RebaseRaven/releases/latest/download/latest.json";
+const UPDATE_ENDPOINT: &str =
+    "https://github.com/MrFok/p4rrot/releases/latest/download/latest.json";
+static INSTALL: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+pub fn during_work<T>(f: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    let _shared = INSTALL
+        .try_read()
+        .map_err(|_| AppError::msg("Update installation in progress."))?;
+    f()
+}
+
+pub fn configured(config: &tauri::Config) -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+        && config.plugins.0.get("updater").is_some_and(|value| {
+            value["pubkey"]
+                .as_str()
+                .is_some_and(|key| !key.trim().is_empty())
+                && value["requireSignedVersion"] == true
+                && value["allowDowngrades"] == false
+        })
+}
+
+#[tauri::command]
+pub fn updates_enabled(app: AppHandle) -> bool {
+    configured(app.config())
+}
+
 const UPDATE_EVENT: &str = "app-update";
 const MAX_VERSION_BYTES: usize = 128;
 const MAX_NOTES_BYTES: usize = 16 * 1024;
@@ -28,6 +52,7 @@ pub enum UpdateStatus {
     Current,
     Available,
     Downloading,
+    Ready,
     Installing,
     Installed,
     Error,
@@ -65,6 +90,7 @@ struct Inner {
     // Only an update checked by the native plugin can be installed. The webview
     // cannot provide a download URL, signature, public key, or installer bytes.
     pending: Option<PendingUpdate>,
+    verified: Option<Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -89,6 +115,9 @@ impl Inner {
         if self.snapshot.status.busy() || self.snapshot.status == UpdateStatus::Installed {
             return false;
         }
+        self.verified = None;
+        self.pending = None;
+        self.snapshot.update = None;
         self.snapshot.status = UpdateStatus::Checking;
         self.snapshot.error = None;
         self.snapshot.downloaded_bytes = 0;
@@ -143,16 +172,21 @@ fn release_download_url(url: &url::Url) -> bool {
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && url
-            .path()
-            .starts_with("/FlyAndNotDown/RebaseRaven/releases/download/")
+        && url.path().starts_with("/MrFok/p4rrot/releases/download/")
         && url
             .path_segments()
-            .is_some_and(|segments| segments.count() >= 6)
+            .is_some_and(|segments| segments.count() == 6)
+        && url.path().ends_with(".exe")
 }
 
 fn update_info(update: &Update) -> AppResult<UpdateInfo> {
-    if update.version.len() > MAX_VERSION_BYTES
+    if !release::stable_version(&update.version)
+        || update.download_url.path()
+            != format!(
+                "/MrFok/p4rrot/releases/download/v{0}/p4rrot_{0}_x64-setup.exe",
+                update.version
+            )
+        || update.version.len() > MAX_VERSION_BYTES
         || update.current_version.len() > MAX_VERSION_BYTES
         || !release_download_url(&update.download_url)
         || update.signature.is_empty()
@@ -182,7 +216,7 @@ fn validate_install(snapshot: &UpdateState, version: &str, has_pending: bool) ->
     }
     if snapshot.status == UpdateStatus::Installed {
         return Err(AppError::msg(
-            "The update is already installed. Restart RebaseRaven to use it.",
+            "The update is already installed. Restart p4rrot to use it.",
         ));
     }
     if version.len() > MAX_VERSION_BYTES
@@ -225,6 +259,9 @@ pub fn get_update_state(app: AppHandle) -> UpdateState {
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle) -> UpdateState {
     let manager = app.state::<UpdateManager>();
+    if !updates_enabled(app.clone()) {
+        return manager.fail(&app, "Updates are unavailable in this build.");
+    }
     {
         let mut inner = manager.lock();
         if !inner.begin_check() {
@@ -245,8 +282,7 @@ pub async fn check_for_update(app: AppHandle) -> UpdateState {
         let updater = app
             .updater_builder()
             .endpoints(vec![
-                url::Url::parse(UPDATE_ENDPOINT).expect("valid website update endpoint"),
-                url::Url::parse(LEGACY_UPDATE_ENDPOINT).expect("valid legacy release endpoint"),
+                url::Url::parse(UPDATE_ENDPOINT).expect("valid release endpoint")
             ])
             .map_err(|error| check_error(&error))?
             .timeout(Duration::from_secs(25));
@@ -300,11 +336,17 @@ pub async fn check_for_update(app: AppHandle) -> UpdateState {
 }
 
 #[tauri::command]
-pub async fn install_update(version: String, app: AppHandle) -> AppResult<UpdateState> {
+pub async fn download_update(version: String, app: AppHandle) -> AppResult<UpdateState> {
+    if !updates_enabled(app.clone()) {
+        return Err(AppError::msg("Updates are unavailable in this build."));
+    }
     let manager = app.state::<UpdateManager>();
     let pending = {
         let mut inner = manager.lock();
         validate_install(&inner.snapshot, &version, inner.pending.is_some())?;
+        if inner.verified.is_some() {
+            return Err(AppError::msg("Update already downloaded."));
+        }
         let pending = inner
             .pending
             .as_ref()
@@ -341,7 +383,7 @@ pub async fn install_update(version: String, app: AppHandle) -> AppResult<Update
     }
     // The Windows installer owns relaunch; other platforms restart after install returns.
     let mut update = pending.update.restart_after_install(true);
-    let mut download = download_update(&update, &manager, &app).await;
+    let mut download = download_package(&update, &manager, &app).await;
     if download.as_ref().is_err_and(release::retryable) {
         let policy = pending
             .routing
@@ -361,7 +403,7 @@ pub async fn install_update(version: String, app: AppHandle) -> AppResult<Update
                     inner.snapshot.total_bytes = None;
                     UpdateManager::publish(&app, &mut inner);
                 }
-                download = download_update(&update, &manager, &app).await;
+                download = download_package(&update, &manager, &app).await;
             }
             Err(message) => {
                 diagnostics::record(
@@ -393,18 +435,47 @@ pub async fn install_update(version: String, app: AppHandle) -> AppResult<Update
         Status::Success,
         Some(download_started.elapsed()),
     );
-    {
+
+    let mut inner = manager.lock();
+    inner.verified = Some(bytes);
+    inner.snapshot.status = UpdateStatus::Ready;
+    Ok(UpdateManager::publish(&app, &mut inner))
+}
+
+#[tauri::command]
+pub async fn install_update(version: String, app: AppHandle) -> AppResult<UpdateState> {
+    let manager = app.state::<UpdateManager>();
+    let (update, bytes) = {
         let mut inner = manager.lock();
+        validate_install(&inner.snapshot, &version, inner.pending.is_some())?;
+        let bytes = inner
+            .verified
+            .take()
+            .ok_or_else(|| AppError::msg("Download the update before installing."))?;
+        let update = inner
+            .pending
+            .as_ref()
+            .expect("validated pending update")
+            .update
+            .clone()
+            .restart_after_install(true);
         inner.snapshot.status = UpdateStatus::Installing;
         UpdateManager::publish(&app, &mut inner);
-    }
+        (update, bytes)
+    };
     let install_started = Instant::now();
-    let result = crate::blocking(move || {
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _exclusive = INSTALL
+            .try_write()
+            .map_err(|_| AppError::msg("Finish active operations before installing."))?;
+        handle.state::<crate::persistence::SaveQueue>().flush()?;
         update
             .install(bytes)
             .map_err(|error| AppError::msg(error.to_string()))
     })
-    .await;
+    .await
+    .unwrap_or_else(|err| Err(AppError::msg(err.to_string())));
     match result {
         Ok(()) => {
             diagnostics::record(
@@ -430,7 +501,7 @@ pub async fn install_update(version: String, app: AppHandle) -> AppResult<Update
     }
 }
 
-async fn download_update(
+async fn download_package(
     update: &Update,
     manager: &UpdateManager,
     app: &AppHandle,
@@ -457,7 +528,7 @@ async fn download_update(
 pub fn restart_after_update(app: AppHandle) -> AppResult<()> {
     if app.state::<UpdateManager>().snapshot().status != UpdateStatus::Installed {
         return Err(AppError::msg(
-            "Install the update before restarting RebaseRaven.",
+            "Install the update before restarting p4rrot.",
         ));
     }
     diagnostics::record(Code::UpdateRestart, Status::Success, None);
@@ -483,17 +554,40 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_builds_and_downgrade_enabled_configs_cannot_check_for_updates() {
+        let mut config = tauri::Config::default();
+        assert!(!configured(&config));
+        let mut settings = serde_json::json!({"pubkey": "fixture", "requireSignedVersion":true, "allowDowngrades":false});
+        config.plugins.0.insert("updater".into(), settings.clone());
+        assert_eq!(
+            configured(&config),
+            cfg!(all(windows, target_arch = "x86_64"))
+        );
+        settings["allowDowngrades"] = true.into();
+        config.plugins.0.insert("updater".into(), settings);
+        assert!(!configured(&config));
+    }
+
+    #[test]
+    fn installation_cannot_interrupt_native_work() {
+        during_work(|| {
+            assert!(INSTALL.try_write().is_err());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn only_public_release_downloads_from_this_repository_are_accepted() {
-        let valid =
-            "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.0.2/update.exe";
+        let valid = "https://github.com/MrFok/p4rrot/releases/download/v0.0.2/update.exe";
         assert!(release_download_url(&url::Url::parse(valid).unwrap()));
         for invalid in [
-            "http://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.0.2/update.exe",
-            "https://example.com/FlyAndNotDown/RebaseRaven/releases/download/v0.0.2/update.exe",
+            "http://github.com/MrFok/p4rrot/releases/download/v0.0.2/update.exe",
+            "https://example.com/MrFok/p4rrot/releases/download/v0.0.2/update.exe",
             "https://github.com/other/repo/releases/download/v0.0.2/update.exe",
-            "https://github.com/FlyAndNotDown/RebaseRaven/releases/latest/download/update.exe",
-            "https://alice:secret@github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.0.2/update.exe",
-            "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v0.0.2/update.exe?token=secret",
+            "https://github.com/MrFok/p4rrot/releases/latest/download/update.exe",
+            "https://alice:secret@github.com/MrFok/p4rrot/releases/download/v0.0.2/update.exe",
+            "https://github.com/MrFok/p4rrot/releases/download/v0.0.2/update.exe?token=secret",
         ] {
             assert!(!release_download_url(&url::Url::parse(invalid).unwrap()));
         }
@@ -555,17 +649,18 @@ mod tests {
     }
 
     #[test]
-    fn website_update_source_falls_back_to_the_legacy_manifest() {
+    fn updater_accepts_only_the_announced_windows_release() {
         use crate::network::tests::HttpFixture;
 
         tauri::async_runtime::block_on(async {
             let manifest = serde_json::json!({
                 "version": "9.9.9",
                 "platforms": {"fixture": {
-                    "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v9.9.9/update.exe",
+                    "url": "https://github.com/MrFok/p4rrot/releases/download/v9.9.9/p4rrot_9.9.9_x64-setup.exe",
                     "signature": "fixture-signature"
                 }}
-            }).to_string();
+            })
+            .to_string();
             for status in ["200 OK", "503 Service Unavailable"] {
                 let website = HttpFixture::with_status(&manifest, status);
                 let legacy = HttpFixture::new(&manifest);
@@ -592,8 +687,10 @@ mod tests {
                     .unwrap()
                     .build()
                     .unwrap();
-                let update = updater.check().await.unwrap().unwrap();
+                let mut update = updater.check().await.unwrap().unwrap();
                 assert_eq!(update_info(&update).unwrap().version, "9.9.9");
+                update.version = "10.0.0".to_string();
+                assert!(update_info(&update).is_err());
                 assert!(website.request().starts_with("GET / "));
                 if status.starts_with("503") {
                     assert!(legacy.request().starts_with("GET / "));
@@ -614,7 +711,7 @@ mod tests {
                 "notes": "Fixture update",
                 "platforms": {
                     "fixture-target": {
-                        "url": "https://github.com/FlyAndNotDown/RebaseRaven/releases/download/v9.9.9/fixture.tar.gz",
+                        "url": "https://github.com/MrFok/p4rrot/releases/download/v9.9.9/p4rrot_9.9.9_x64-setup.exe",
                         "signature": "not-a-real-signature"
                     }
                 }
@@ -672,11 +769,11 @@ mod tests {
             *routing.lock().unwrap() =
                 crate::network::policy_from_preferences(&preferences).unwrap();
             update.download_url =
-                url::Url::parse("http://artifact.example.test/fixture.tar.gz").unwrap();
+                url::Url::parse("http://artifact.example.test/fixture.exe").unwrap();
             assert!(update.download(|_, _| {}, || {}).await.is_err());
             assert_eq!(
                 download_proxy.request(),
-                "GET http://artifact.example.test/fixture.tar.gz HTTP/1.1"
+                "GET http://artifact.example.test/fixture.exe HTTP/1.1"
             );
             // Deliberately invalid fixture signatures are rejected; installation is never invoked.
         });

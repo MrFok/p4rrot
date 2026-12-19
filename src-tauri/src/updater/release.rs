@@ -5,8 +5,8 @@ use tauri_plugin_updater::{Update, Updater};
 
 use super::{operation_error, HttpPolicy};
 
-const RELEASES_API: &str = "https://api.github.com/repos/FlyAndNotDown/RebaseRaven/releases";
-const DOWNLOADS: &str = "https://github.com/FlyAndNotDown/RebaseRaven/releases/download";
+const RELEASES_API: &str = "https://api.github.com/repos/MrFok/p4rrot/releases";
+const DOWNLOADS: &str = "https://github.com/MrFok/p4rrot/releases/download";
 const MAX_METADATA_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
@@ -26,7 +26,7 @@ struct Asset {
     size: u64,
 }
 
-fn stable_version(version: &str) -> bool {
+pub(super) fn stable_version(version: &str) -> bool {
     let parts: Vec<_> = version.split('.').collect();
     parts.len() == 3
         && parts.iter().all(|part| {
@@ -75,7 +75,7 @@ fn client(policy: &HttpPolicy) -> Result<Client, String> {
     }
     policy
         .apply(Client::builder())
-        .user_agent(concat!("RebaseRaven/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("p4rrot/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(25))
         .build()

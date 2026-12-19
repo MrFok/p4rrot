@@ -7,6 +7,7 @@ mod editor;
 mod error;
 mod file_tools;
 mod file_window;
+mod fonts;
 mod fsutil;
 mod git;
 mod local_file;
@@ -64,7 +65,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> AppResult<T> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(f)
+    tauri::async_runtime::spawn_blocking(move || updater::during_work(f))
         .await
         .map_err(|err| AppError::msg(err.to_string()))?
 }
@@ -2678,6 +2679,12 @@ fn desktop_command_enabled(command: &str) -> bool {
         || matches!(
             command,
             "check_p4_executable"
+                | "updates_enabled"
+                | "get_update_state"
+                | "check_for_update"
+                | "download_update"
+                | "install_update"
+                | "restart_after_update"
                 | "get_diagnostic_summary"
                 | "clear_diagnostic_logs"
                 | "open_diagnostic_directory"
@@ -2695,6 +2702,7 @@ fn desktop_command_enabled(command: &str) -> bool {
                 | "reveal_in_file_manager"
                 | "list_terminals"
                 | "list_editors"
+                | "list_font_families"
                 | "open_in_editor"
                 | "open_diff_document"
                 | "list_gui_tools"
@@ -2729,7 +2737,14 @@ fn perforce_client_command_boundary() {
         "clear_diagnostic_logs",
         "open_diagnostic_directory",
         "export_diagnostic_logs",
+        "updates_enabled",
+        "get_update_state",
+        "check_for_update",
+        "download_update",
+        "install_update",
+        "restart_after_update",
         "check_p4_executable",
+        "list_font_families",
         "save_session",
     ] {
         assert!(desktop_command_enabled(command));
@@ -2738,7 +2753,6 @@ fn perforce_client_command_boundary() {
         "clone_repository",
         "open_repository",
         "answer_askpass",
-        "install_update",
         "set_git_identity",
     ] {
         assert!(!desktop_command_enabled(command));
@@ -2762,6 +2776,11 @@ pub fn run() {
         .manage(WatchState::default())
         .manage(file_tools::ExternalFiles::default())
         .manage(updater::UpdateManager::default());
+    let builder = if updater::configured(context.config()) {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
     #[cfg(target_os = "macos")]
     let builder = builder.menu(macos_menu);
     builder
@@ -2829,6 +2848,9 @@ pub fn run() {
             clear_diagnostic_logs,
             export_diagnostic_logs,
             open_diagnostic_directory,
+            fonts::list_font_families,
+            updater::updates_enabled,
+            updater::download_update,
             updater::get_update_state,
             updater::check_for_update,
             updater::install_update,
