@@ -5,7 +5,7 @@ import type { UpdateState } from "@/types/updater";
 function state(revision: number, status: UpdateState["status"]): UpdateState {
   return {
     revision, status, downloadedBytes: 0, totalBytes: null, error: null,
-    update: ["available", "downloading", "installed"].includes(status)
+    update: ["available", "downloading", "ready", "installed"].includes(status)
       ? { version: "0.0.2", currentVersion: "0.0.1", notes: "Changes", publishedAt: null }
       : null,
   };
@@ -22,6 +22,7 @@ function fixture() {
   const client = {
     getState: vi.fn(async () => state(0, "idle")),
     check: vi.fn(async () => state(2, "current")),
+    download: vi.fn(async (_version: string) => state(3, "ready")),
     install: vi.fn(async (_version: string) => state(5, "installed")),
     restart: vi.fn(async () => {}),
     subscribe: vi.fn(async (listener: (state: UpdateState) => void) => {
@@ -33,6 +34,39 @@ function fixture() {
 }
 
 describe("application update lifecycle", () => {
+  it("checks metadata only by default, even when a release is available", async () => {
+    const { client, store } = fixture();
+    client.check.mockResolvedValueOnce(state(2, "available"));
+    await store.start();
+    await store.start(() => true);
+    expect(store.getSnapshot().status).toBe("available");
+    expect(client.download).not.toHaveBeenCalled();
+    expect(client.install).not.toHaveBeenCalled();
+  });
+
+  it("installs once at an idle startup with explicit consent", async () => {
+    const { client, store } = fixture();
+    client.check.mockResolvedValueOnce(state(2, "available"));
+    await Promise.all([store.start(() => true), store.start(() => true)]);
+    expect(client.download).toHaveBeenCalledWith("0.0.2");
+    expect(client.install).toHaveBeenCalledWith("0.0.2");
+    expect(client.restart).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a downloaded update ready if work begins during the download", async () => {
+    const { client, store } = fixture();
+    let idle = true;
+    client.check.mockResolvedValueOnce(state(2, "available"));
+    client.download.mockImplementationOnce(async () => {
+      idle = false;
+      return state(3, "ready");
+    });
+    await store.start(() => idle);
+    expect(store.getSnapshot().status).toBe("ready");
+    expect(client.install).not.toHaveBeenCalled();
+    expect(client.restart).not.toHaveBeenCalled();
+  });
+
   it("checks once on startup, survives remounts, and never polls", async () => {
     vi.useFakeTimers();
     try {
@@ -74,6 +108,7 @@ describe("application update lifecycle", () => {
       update: { version: "0.0.2" },
     });
 
+    await store.download("0.0.2");
     client.install.mockRejectedValueOnce(new Error("Could not install the update"));
     await store.install("0.0.2");
     store.dismissNotice(store.getSnapshot().notice!.id);
@@ -127,6 +162,12 @@ describe("application update lifecycle", () => {
     const { client, store, emit } = fixture();
     client.check.mockResolvedValue(state(2, "available"));
     await store.start();
+    await store.install("0.0.2");
+    expect(client.install).not.toHaveBeenCalled();
+    await store.download("0.0.3");
+    expect(client.download).not.toHaveBeenCalled();
+    await store.download("0.0.2");
+    expect(store.getSnapshot().status).toBe("ready");
     await store.install("0.0.3");
     expect(client.install).not.toHaveBeenCalled();
     const download = deferred<UpdateState>();
@@ -134,7 +175,7 @@ describe("application update lifecycle", () => {
     const install = store.install("0.0.2");
     await store.install("0.0.2");
     await vi.waitFor(() => expect(client.install).toHaveBeenCalledTimes(1));
-    emit(state(4, "downloading"));
+    emit(state(4, "installing"));
     expect(store.getSnapshot().request).toBe("install");
     download.resolve(state(5, "installed"));
     await install;
@@ -149,6 +190,7 @@ describe("application update lifecycle", () => {
     const { client, store } = fixture();
     client.check.mockResolvedValue(state(2, "available"));
     await store.start();
+    await store.download("0.0.2");
     const relaunch = deferred<void>();
     client.restart.mockReturnValueOnce(relaunch.promise);
     const installing = store.install("0.0.2");
@@ -164,6 +206,7 @@ describe("application update lifecycle", () => {
     retry.client.check.mockResolvedValue(state(2, "available"));
     retry.client.restart.mockRejectedValueOnce(new Error("Relaunch failed"));
     await retry.store.start();
+    await retry.store.download("0.0.2");
     await retry.store.install("0.0.2");
     expect(retry.store.getSnapshot()).toMatchObject({ status: "installed", lastRequest: "restart", error: "Relaunch failed", notice: { kind: "error", request: "restart" } });
     await retry.store.restart();
@@ -176,20 +219,24 @@ describe("application update lifecycle", () => {
     client.check.mockResolvedValue(state(2, "available"));
     client.install.mockResolvedValue({ ...state(5, "error"), error: "Installation failed" });
     await store.start();
+    await store.download("0.0.2");
     await store.install("0.0.2");
     expect(client.restart).not.toHaveBeenCalled();
   });
 
-  it("retains a checked update after an install error so the owner can retry", async () => {
+  it("retains a checked update after a download error so the owner can retry", async () => {
     const { client, store } = fixture();
     client.check.mockResolvedValue(state(2, "available"));
     await store.start();
-    client.install.mockRejectedValueOnce("Download failed");
-    await store.install("0.0.2");
+    client.download.mockRejectedValueOnce("Download failed");
+    await store.download("0.0.2");
     expect(store.getSnapshot()).toMatchObject({ status: "error", error: "Download failed", request: null });
     expect(store.getSnapshot().update?.version).toBe("0.0.2");
     await store.install("0.0.2");
-    expect(client.install).toHaveBeenCalledTimes(2);
+    expect(client.install).not.toHaveBeenCalled();
+    await store.download("0.0.2");
+    expect(client.download).toHaveBeenCalledTimes(2);
+    await store.install("0.0.2");
     expect(store.getSnapshot().status).toBe("installed");
   });
 
@@ -239,7 +286,7 @@ describe("application update lifecycle", () => {
     store.subscribe(() => {
       if (!installed && store.getSnapshot().notice?.kind === "available") {
         installed = true;
-        void store.install("0.0.2");
+        void store.download("0.0.2").then(() => store.install("0.0.2"));
       }
     });
     await store.start();

@@ -1,3 +1,4 @@
+import { UpdatesProvider } from "@/components/app-updates";
 import { WorkspaceProvider } from "@/state/workspace-context";
 import React from "react";
 import { isTauri } from "@tauri-apps/api/core";
@@ -73,7 +74,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <TooltipProvider>
         {fileWindow ? <React.Suspense><FileWindow /></React.Suspense> : <WorkspaceProvider>
           <P4Provider>
-            <P4TreeCacheProvider><App /></P4TreeCacheProvider>
+            <P4TreeCacheProvider><UpdatesProvider><App /></UpdatesProvider></P4TreeCacheProvider>
             <Toaster position="bottom-right" />
             <P4DialogHost />
           </P4Provider>

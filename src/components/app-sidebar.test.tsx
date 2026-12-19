@@ -33,6 +33,27 @@ beforeEach(() => {
 });
 afterEach(async () => {await act(async () => root.unmount());container.remove();vi.restoreAllMocks();});
 
+it("keeps the release ping until notes are opened and remembers that across launches", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  try {
+    localStorage.clear();
+    await render();
+    const notes = () => container.querySelector<HTMLButtonElement>('button[aria-label="What’s new"]')!;
+    expect(notes().getAttribute("aria-description")).toBe("Unread release notes");
+    expect(notes().nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
+    await act(async () => notes().click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("What’s new");
+    expect(notes().hasAttribute("aria-description")).toBe(false);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    expect(notes().hasAttribute("aria-description")).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  }
+});
+
 it("saves a dragged Perforce view and restores its order after reopening", async () => {
   await render();await press("pending");await move(1000);await release();
   const expected=["submitted","shelves","workspace","pending"];

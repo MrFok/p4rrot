@@ -1,7 +1,15 @@
 import { formatNumber, t, useTranslation } from "@/i18n";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useP4Pick } from "@/state/p4-context";
+import { useActivities } from "@/state/activity-context";
+import { useHistoryCache } from "./p4/p4-tree-cache";
+import { useWorkspacePick } from "@/state/workspace-context";
+import { updaterApi } from "@/lib/updater";
+import { Checkbox } from "@/components/ui/checkbox";
 import { isTauri } from "@tauri-apps/api/core";
-import { ArrowDownToLineIcon, CheckIcon, ExternalLinkIcon, RefreshCwIcon, RotateCwIcon, XIcon } from "lucide-react";
+import { MegaphoneIcon, ArrowDownToLineIcon, CheckIcon, ExternalLinkIcon, RefreshCwIcon, RotateCwIcon, XIcon } from "lucide-react";
+import { Popover } from "radix-ui";
+import { version } from "../../package.json";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -40,40 +48,88 @@ function statusLabel(state: UpdateSnapshot) {
   }
 }
 
+const Updates = createContext<{
+  enabled: boolean;
+  offline: boolean;
+  blocked: boolean;
+  canRestart: () => boolean;
+} | null>(null);
+
+function subscribeOnline(notify: () => void) {
+  window.addEventListener("online", notify);
+  window.addEventListener("offline", notify);
+  return () => {
+    window.removeEventListener("online", notify);
+    window.removeEventListener("offline", notify);
+  };
+}
+
+export function UpdatesProvider({ children }: { children: ReactNode }) {
+  const [enabled, setEnabled] = useState(false);
+  const interacted = useRef(false);
+  const { offline, disconnected, busy, loading, updateBlocked } = useP4Pick(["offline", "disconnected", "busy", "loading", "updateBlocked"]);
+  const { loading: starting, prefs, prefsReady, openPanel } = useWorkspacePick(["loading", "prefs", "prefsReady", "openPanel"]);
+  const active = useActivities().length > 0;
+  const drafts = useHistoryCache()!.drafts;
+  const blocked = useSyncExternalStore(drafts.subscribe, () => updateBlocked(connection => !!drafts.get(connection)));
+  const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine);
+  const unavailable = starting || loading || offline || disconnected || !online;
+  const canRestart = () => !unavailable && !busy && !active && !updateBlocked(connection => !!drafts.get(connection));
+  useEffect(() => {
+    if (isTauri()) void updaterApi.enabled().then(setEnabled).catch(() => setEnabled(false));
+  }, []);
+  const allowInstall = useRef<() => boolean>(() => false);
+  useLayoutEffect(() => {
+    allowInstall.current = () => prefs.automaticUpdates && !interacted.current && !openPanel &&
+      !document.querySelector('[role="dialog"]') && canRestart();
+    return () => { allowInstall.current = () => false; };
+  });
+  useEffect(() => {
+    const interrupt = () => { interacted.current = true; };
+    const events = ["keydown", "pointerdown", "wheel"];
+    for (const event of events) window.addEventListener(event, interrupt, true);
+    return () => {
+      for (const event of events) window.removeEventListener(event, interrupt, true);
+    };
+  }, []);
+  useEffect(() => {
+    if (!enabled || unavailable || !prefsReady) return;
+    if (!prefs.automaticUpdates) {
+      try { if (localStorage.getItem("p4rrot.startupUpdates") === "false") return; } catch { return; }
+    }
+    const timer = window.setTimeout(() => {
+      void appUpdates.start(prefs.automaticUpdates ? () => allowInstall.current() : undefined);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [prefs.automaticUpdates, prefsReady, enabled, unavailable]);
+
+  return <Updates.Provider value={{ enabled, offline: unavailable, blocked: blocked || busy || active, canRestart }}>
+    {children}
+    {enabled && <AppUpdateBanner />}
+  </Updates.Provider>;
+}
+
 export function AppUpdateBanner() {
   useTranslation();
   const state = useAppUpdates();
-  useEffect(() => {
-    if (isTauri()) void appUpdates.start();
-  }, []);
+  const { setOpenPanel } = useWorkspacePick(["setOpenPanel"]);
   useEffect(() => {
     const notice = state.notice;
     if (!notice) return;
-    if (notice.kind === "available") {
-      toast(t("desktop.appUpdates.availableNotice", { version: versionLabel(notice.version) }), {
-        id: "app-update", duration: Infinity,
-        action: { label: t("desktop.appUpdates.update"), onClick: () => { void appUpdates.install(notice.version); } },
-        cancel: { label: t("desktop.appUpdates.later"), onClick: () => {} },
-      });
-    } else if (notice.kind === "installed") {
+    if (notice.kind === "installed") {
       toast.success(t("desktop.appUpdates.update_installed"), {
         id: "app-update", duration: Infinity, description: t("desktop.appUpdates.restart_when_your_work_is_saved"),
-        action: { label: t("desktop.appUpdates.restart"), onClick: () => { void appUpdates.restart(); } },
+        action: { label: t("desktop.appUpdates.details"), onClick: () => setOpenPanel("settings") },
         cancel: { label: t("desktop.appUpdates.later"), onClick: () => {} },
       });
-    } else {
+    } else if (notice.kind === "error") {
       toast.error(t("desktop.appUpdates.update_could_not_be_completed"), {
         id: "app-update", description: notice.message, duration: 10_000,
-        action: { label: t("common.retry"), onClick: () => {
-          const current = appUpdates.getSnapshot();
-          if (notice.request === "restart") void appUpdates.restart();
-          else if (notice.request === "install" && current.update) void appUpdates.install(current.update.version);
-          else void appUpdates.check();
-        } },
+        action: { label: t("desktop.appUpdates.details"), onClick: () => setOpenPanel("settings") },
       });
     }
     appUpdates.dismissNotice(notice.id);
-  }, [state.notice]);
+  }, [state.notice, setOpenPanel]);
   useEffect(() => {
     if (state.request === "install" || state.status === "downloading" || state.status === "installing") {
       toast.dismiss("app-update");
@@ -86,12 +142,92 @@ export function AppUpdateBanner() {
   return null;
 }
 
-export function UpdatesSettings() {
+function UpdateActions({ unsaved = false }: { unsaved?: boolean }) {
+  const controls = useContext(Updates);
   const state = useAppUpdates();
-  return <UpdatesSettingsView state={state} onCheck={() => void appUpdates.check()} onInstall={(version) => void appUpdates.install(version)} onRestart={() => void appUpdates.restart()} />;
+  if (!controls?.enabled) return null;
+  return <UpdatesSettingsView state={state} offline={controls.offline} blocked={controls.blocked || unsaved}
+    onCheck={() => void appUpdates.check()} onInstall={target => {
+      if (state.status !== "ready") void appUpdates.download(target);
+      else if (!unsaved && controls.canRestart()) void appUpdates.install(target);
+    }} onRestart={() => { if (!unsaved && controls.canRestart()) void appUpdates.restart(); }} />;
 }
 
-export function UpdatesSettingsView({ state, onCheck, onInstall, onRestart }: {
+export function UpdatesSettings({ automatic, onAutomaticChange, unsaved }: {
+  automatic?: boolean;
+  onAutomaticChange?: (enabled: boolean) => void;
+  unsaved?: boolean;
+}) {
+  const controls = useContext(Updates);
+  useTranslation();
+  if (!controls) return null;
+  return <section className="grid gap-3">
+    {controls.enabled ? <UpdateActions unsaved={unsaved} /> :
+      <h3 className="text-sm font-medium">{t("desktop.appUpdates.application_updates")}</h3>}
+    {onAutomaticChange && <label className="flex items-center gap-2 text-sm">
+      <Checkbox disabled={!controls.enabled} checked={automatic} onCheckedChange={value => onAutomaticChange(value === true)} />
+      {t("desktop.appUpdates.automatic")}
+    </label>}
+    <p className="text-xs text-muted-foreground">{t(controls.enabled ? "desktop.appUpdates.autoHint" : "desktop.appUpdates.localBuild")}</p>
+  </section>;
+}
+
+const lastSeenKey = "p4rrot.releaseNotesSeen.";
+
+function hasRead(release: string) {
+  try { return localStorage.getItem(lastSeenKey + release) === "true"; } catch { return false; }
+}
+
+export function WhatsNewButton() {
+  useTranslation();
+  const [open, setOpen] = useState(false);
+  const { update } = useAppUpdates();
+  const latest = update?.version ?? version;
+  const [seen, setSeen] = useState<string | null>(null);
+  const unread = !open && ((seen !== latest && !hasRead(latest)) || (!seen && !hasRead(version)));
+  const label = t("desktop.appUpdates.whatsNew");
+  useEffect(() => {
+    if (!open) return;
+    try {
+      localStorage.setItem(lastSeenKey + version, "true");
+      localStorage.setItem(lastSeenKey + latest, "true");
+    } catch { /* Remember for this session only. */ }
+  }, [open, latest]);
+  return <Popover.Root open={open} onOpenChange={next => {
+    setSeen(latest);
+    setOpen(next);
+  }}>
+    <HoverTip side="right" label={label}>
+      <Popover.Trigger asChild>
+        <Button variant="ghost" size="icon" className="relative" aria-label={label}
+          aria-description={unread ? t("desktop.appUpdates.unread") : undefined}>
+          <MegaphoneIcon />
+          {unread && <span aria-hidden className="absolute top-1 right-1 size-2 rounded-full bg-primary ring-2 ring-sidebar">
+            <span className="block size-full rounded-full bg-primary motion-safe:animate-[ping_1s_ease-out_2]" />
+          </span>}
+        </Button>
+      </Popover.Trigger>
+    </HoverTip>
+    <Popover.Portal>
+      <Popover.Content side="right" align="end" sideOffset={12} collisionPadding={12} aria-label={label}
+        className="z-50 grid max-h-[min(75vh,var(--radix-popover-content-available-height))] w-[min(24rem,80vw)] gap-4 overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg">
+        <div className="flex items-center gap-2">
+          <h2 className="text-base font-semibold">{label}</h2>
+          <span className="text-xs text-muted-foreground">{versionLabel(version)}</span>
+          <Popover.Close asChild>
+            <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label={t("common.close")}><XIcon /></Button>
+          </Popover.Close>
+        </div>
+        <div className="min-w-0"><ReleaseNotesContent notes={import.meta.env.VITE_P4RROT_RELEASE_NOTES?.trim() || t("desktop.appUpdates.localNotes")} /></div>
+        <UpdateActions />
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>;
+}
+
+export function UpdatesSettingsView({ state, onCheck, onInstall, onRestart, blocked = false, offline = false }: {
+  blocked?: boolean;
+  offline?: boolean;
   state: UpdateSnapshot;
   onCheck: () => void;
   onInstall: (version: string) => void;
@@ -100,7 +236,8 @@ export function UpdatesSettingsView({ state, onCheck, onInstall, onRestart }: {
   useTranslation();
   const busy = updateBusy(state);
   const update = state.update;
-  const canInstall = update && ["available", "error"].includes(state.status);
+  const ready = state.status === "ready";
+  const canInstall = update && (ready || ["available", "error"].includes(state.status));
   const percent = state.totalBytes && state.totalBytes > 0
     ? Math.min(100, Math.max(0, 100 * state.downloadedBytes / state.totalBytes))
     : null;
@@ -113,18 +250,18 @@ export function UpdatesSettingsView({ state, onCheck, onInstall, onRestart }: {
   const hasUpdateWorkflow = ["downloading", "installing", "installed"].includes(state.status) || state.request === "install" || state.request === "restart";
   const workflowLabel = state.request === "install" && state.status === "available"
     ? t("desktop.appUpdates.preparing_update") : statusLabel(state);
-  const installFailed = state.status === "error" && state.lastRequest === "install";
+  const installFailed = state.status === "error" && (state.lastRequest === "install" || state.lastRequest === "download");
   const restartFailed = state.status === "installed" && !!state.error && state.lastRequest === "restart";
   return (
     <section aria-labelledby="updates-title" className="grid gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 id="updates-title" className="text-sm font-medium">{t("desktop.appUpdates.application_updates")}</h3>
-        <HoverTip label={checkFeedback ?? t("desktop.appUpdates.checks_at_startup_check_again_at_any_time")}>
+        <HoverTip label={checkFeedback ?? t("desktop.appUpdates.check_for_a_new_version")}>
           <span className="inline-flex">
             <Button
               variant="outline"
               size="sm"
-              disabled={busy || state.status === "installed"}
+              disabled={offline || busy || ready || state.status === "installed"}
               aria-busy={checking}
               aria-label={checkFeedback ? `${t("desktop.appUpdates.check_for_updates")}: ${checkFeedback}` : undefined}
               onClick={onCheck}
@@ -137,12 +274,13 @@ export function UpdatesSettingsView({ state, onCheck, onInstall, onRestart }: {
           </span>
         </HoverTip>
       </div>
+      {offline || ((ready || state.status === "installed") && blocked) ? <p role="status" className="text-xs text-muted-foreground">{t(offline ? "desktop.appUpdates.offline" : "desktop.appUpdates.blocked")}</p> : null}
       {checkFailed ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <HoverTip label={state.error ?? undefined}>
             <span className="text-destructive">{t("desktop.appUpdates.check_failed")}</span>
           </HoverTip>
-          <Button size="xs" variant="ghost" onClick={() => openReleaseNoteLink("https://github.com/FlyAndNotDown/RebaseRaven/releases/latest")}>
+          <Button size="xs" variant="ghost" onClick={() => openReleaseNoteLink("https://github.com/MrFok/p4rrot/releases/latest")}>
             {t("desktop.appUpdates.manual_download")}<ExternalLinkIcon />
           </Button>
         </div>
@@ -177,8 +315,8 @@ export function UpdatesSettingsView({ state, onCheck, onInstall, onRestart }: {
             </div>
             {canInstall ? (
               <HoverTip label={installFailed ? state.error : undefined}>
-                <Button size="sm" disabled={busy} onClick={() => onInstall(update.version)}>
-                  {installFailed ? <XIcon /> : <ArrowDownToLineIcon />}{t("desktop.appUpdates.update")}
+                <Button size="sm" disabled={busy || offline || (ready && blocked)} onClick={() => onInstall(update.version)}>
+                  {installFailed ? <XIcon /> : <ArrowDownToLineIcon />}{t(ready ? "desktop.appUpdates.update" : "desktop.appUpdates.download")}
                 </Button>
               </HoverTip>
             ) : null}
@@ -193,7 +331,7 @@ export function UpdatesSettingsView({ state, onCheck, onInstall, onRestart }: {
       {state.status === "installed" ? (
         <div>
           <HoverTip label={restartFailed ? state.error : undefined}>
-            <Button size="sm" disabled={busy} onClick={onRestart}>
+            <Button size="sm" disabled={busy || offline || blocked} onClick={onRestart}>
               <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
                 {state.request === "restart" ? <RotateCwIcon className="motion-safe:animate-spin" /> : restartFailed ? <XIcon /> : <RotateCwIcon />}
               </span>

@@ -50,6 +50,7 @@ export const defaultPrefs: AppPrefs = {
   p4DiffTool: "",
   p4AutoResolveAfterSync: false,
   p4ConfirmLargeSync: false,
+  automaticUpdates: false,
   p4SyncFileLimit: 1000,
   extraP4Paths: [],
   p4Port: "",
@@ -246,6 +247,7 @@ export function normalizePrefs(prefs: Partial<AppPrefs> | null | undefined): App
     p4DiffTool: typeof prefs?.p4DiffTool === "string" ? prefs.p4DiffTool.trim() : "",
     p4AutoResolveAfterSync: prefs?.p4AutoResolveAfterSync === true,
     p4ConfirmLargeSync: prefs?.p4ConfirmLargeSync === true,
+    automaticUpdates: prefs?.automaticUpdates === true,
     p4SyncFileLimit: typeof prefs?.p4SyncFileLimit === "number" && Number.isInteger(prefs.p4SyncFileLimit)
       && prefs.p4SyncFileLimit > 0 && prefs.p4SyncFileLimit <= 1_000_000_000
       ? prefs.p4SyncFileLimit : defaultPrefs.p4SyncFileLimit,

@@ -15,6 +15,12 @@ import { pathsIgnoreCase } from "./format";
 
 const changes = DEFAULT_PANEL_LAYOUTS.changes;
 
+it("requires saved consent before automatically installing updates", () => {
+  expect(defaultPrefs.automaticUpdates).toBe(false);
+  expect(normalizePrefs({}).automaticUpdates).toBe(false);
+  expect(normalizePrefs({ automaticUpdates: true }).automaticUpdates).toBe(true);
+});
+
 it("drops the legacy analytics setting without losing other preferences", () => {
   const legacy = { analyticsEnabled: true, autoFetchMinutes: 15 };
   const prefs = normalizePrefs(legacy);

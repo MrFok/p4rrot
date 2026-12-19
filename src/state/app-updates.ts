@@ -1,7 +1,7 @@
 import { errorMessage } from "@/lib/native-error";
 import type { UpdateState } from "@/types/updater";
 
-type Request = "check" | "install" | "restart";
+type Request = "check" | "download" | "install" | "restart";
 export type UpdateNotice =
   | { id: number; kind: "available"; version: string }
   | { id: number; kind: "installed" }
@@ -11,6 +11,7 @@ export type UpdateSnapshot = UpdateState & { request: Request | null; lastReques
 export interface UpdateClient {
   getState(): Promise<UpdateState>;
   check(): Promise<UpdateState>;
+  download(version: string): Promise<UpdateState>;
   install(version: string): Promise<UpdateState>;
   restart(): Promise<void>;
   subscribe(listener: (state: UpdateState) => void): Promise<() => void>;
@@ -110,20 +111,35 @@ export function createUpdateStore(client: UpdateClient) {
     return run("check", async () => { receive(await client.check()); }, background);
   }
 
-  return {
+  const store = {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
     // This store lives for the webview's lifetime, including StrictMode remounts.
-    start: () => startup ??= check(true),
+    start(allowInstall?: () => boolean): Promise<void> {
+      if (startup) return startup;
+      if (snapshot.status !== "idle" || operation) return startup = Promise.resolve();
+      const checked = check(true);
+      startup = allowInstall ? checked.then(async () => {
+        const { status, update } = store.getSnapshot();
+        if (status !== "available" || !update || !allowInstall()) return;
+        await store.download(update.version);
+        if (allowInstall()) await store.install(update.version);
+      }) : checked;
+      return startup;
+    },
     check: () => check(),
     dismissNotice(id: number) {
       if (snapshot.notice?.id === id) publish({ ...snapshot, notice: null });
     },
-    install(version: string) {
+    download(version: string) {
       if (operation || updateBusy(snapshot) || !["available", "error"].includes(snapshot.status) || snapshot.update?.version !== version) return Promise.resolve();
+      return run("download", async () => { receive(await client.download(version)); });
+    },
+    install(version: string) {
+      if (operation || updateBusy(snapshot) || snapshot.status !== "ready" || snapshot.update?.version !== version) return Promise.resolve();
       return run("install", async () => {
         receive(await client.install(version));
         if (snapshot.status !== "installed" || snapshot.error) return;
@@ -135,4 +151,5 @@ export function createUpdateStore(client: UpdateClient) {
       ? run("restart", () => client.restart())
       : Promise.resolve(),
   };
+  return store;
 }

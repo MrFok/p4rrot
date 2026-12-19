@@ -347,6 +347,7 @@ export interface AppPrefs {
   p4DiffTool: string;
   p4AutoResolveAfterSync: boolean;
   p4ConfirmLargeSync: boolean;
+  automaticUpdates: boolean;
   p4SyncFileLimit: number;
   /** User-added p4 executables. The PATH entry is not included. */
   extraP4Paths: string[];

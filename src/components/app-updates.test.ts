@@ -26,14 +26,26 @@ describe("update settings", () => {
 
   it("shows the available version and expanded release notes beside its update action", () => {
     const html = render(available);
+    expect(html).toContain("Download update</button>");
+    expect(html).not.toContain("Update and restart</button>");
     expect(html).toContain("v0.1.6</h4>");
     expect(html).toContain('aria-label="Release notes"');
     expect(html).not.toContain("<details");
-    expect(html).toContain("Update and restart</button>");
+    expect(render({ ...available, status: "ready" })).toContain("Update and restart</button>");
+  });
+
+  it("blocks restart during workspace activity and checks while offline", () => {
+    const view = (offline: boolean) => renderToStaticMarkup(createElement(TooltipProvider, null,
+      createElement(UpdatesSettingsView, { state: { ...available, status: "ready" }, offline, blocked: true,
+        onCheck() {}, onInstall() {}, onRestart() {} })));
+    expect(view(false)).toContain("Finish active operations");
+    expect(view(false)).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<button)[\s\S])*?Update and restart<\/button>/);
+    expect(view(true)).toContain("Reconnect to check");
+    expect(view(true)).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Check for updates<\/button>/);
   });
 
   it("keeps release details while an installation is in progress and disables another install", () => {
-    const html = render({ ...available, request: "install", lastRequest: "install" });
+    const html = render({ ...available, status: "ready", request: "install", lastRequest: "install" });
     expect(html).toContain("v0.1.6</h4>");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Update and restart<\/button>/);
     expect(html).toContain('role="status"');
@@ -42,7 +54,7 @@ describe("update settings", () => {
   it("does not offer installation after success or invent a release when already current", () => {
     const installed = render({ ...available, status: "installed", lastRequest: "install" });
     expect(installed).not.toContain("Update and restart</button>");
-    expect(installed).toContain("Restart RebaseRaven</button>");
+    expect(installed).toContain("Restart p4rrot</button>");
     const current = render({ ...available, status: "current", update: null });
     expect(current).not.toContain("v0.1.6");
     expect(current).not.toContain('aria-label="Release notes"');

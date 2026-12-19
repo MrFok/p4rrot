@@ -1,27 +1,36 @@
-/** Merges edits immediately and lets only the latest save normalize the draft. */
-export function createSettingsWriter<T extends object>(initial: T) {
-  let value = initial;
-  let revision = 0;
-  let pending: number | null = null;
+import type { AppPrefs } from "@/types/git";
+
+export function createSettingsDraft(initial: AppPrefs) {
+  let base = initial;
+  let edits: Partial<AppPrefs> = {};
+
+  function snapshot() {
+    return { prefs: { ...base, ...edits }, dirty: Object.keys(edits).length > 0 };
+  }
 
   return {
-    get value() { return value; },
-    get revision() { return revision; },
-    sync(saved: T) {
-      if (pending === null) value = saved;
+    load(prefs: AppPrefs) {
+      base = prefs;
+      return snapshot();
     },
-    async save(patch: Partial<T>, write: (next: T) => Promise<T>): Promise<T> {
-      const request = ++revision;
-      pending = request;
-      const next = { ...value, ...patch };
-      value = next;
-      try {
-        const saved = await write(next);
-        if (pending === request) value = saved;
-        return saved;
-      } finally {
-        if (pending === request) pending = null;
+    stage(patch: Partial<AppPrefs>) {
+      edits = { ...edits, ...patch };
+      for (const key of Object.keys(patch) as (keyof AppPrefs)[]) {
+        const value = edits[key];
+        const previous = base[key];
+        if (value === previous || (Array.isArray(value) && Array.isArray(previous)
+          && value.length === previous.length && value.every((item, index) => item === previous[index]))) {
+          delete edits[key];
+        }
       }
+      return snapshot();
+    },
+    async save(current: AppPrefs, write: (next: AppPrefs) => Promise<AppPrefs>) {
+      if (!Object.keys(edits).length) return false;
+      const latest = current === initial ? base : current;
+      base = await write({ ...latest, ...edits });
+      edits = {};
+      return true;
     },
   };
 }

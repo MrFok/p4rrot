@@ -79,7 +79,16 @@ export function saveShortcuts(xml: string | null) {
 }
 
 export function setShortcut(id: ShortcutId, combo: KeyCombo | null) {
-  const { bindings: profile, rejected } = readShortcutSettings();
+  saveShortcutSettings(editShortcut(readShortcutSettings(), id, combo));
+}
+
+export function saveShortcutSettings({ bindings, rejected }: ShortcutSettings) {
+  writeShortcuts({ ...validate(bindings), ...rejected });
+}
+
+export function editShortcut(settings: ShortcutSettings, id: ShortcutId, combo: KeyCombo | null): ShortcutSettings {
+  const profile = { ...settings.bindings };
+  const rejected = { ...settings.rejected };
   delete rejected[id];
   if (combo === null) delete profile[id];
   else {
@@ -87,41 +96,45 @@ export function setShortcut(id: ShortcutId, combo: KeyCombo | null) {
     if (!parsed) throw new Error("Invalid shortcut");
     profile[id] = parsed;
   }
-  writeShortcuts({ ...validate(profile), ...rejected });
+  return resolveDefaults(validate(profile), rejected);
 }
 
 export function readShortcuts(): ShortcutProfile {
   return readShortcutSettings().bindings;
 }
 
-type ShortcutSettings = {
+export type ShortcutSettings = {
   bindings: ShortcutProfile;
   rejected: Partial<Record<ShortcutId, KeyCombo>>;
 };
+
+function resolveDefaults(bindings: ShortcutProfile, rejected: ShortcutSettings["rejected"]): ShortcutSettings {
+  // Older profiles may already own a newly introduced or restored default.
+  const assigned = new Set(Object.values(bindings).flatMap(combo => combo ? [formatCombo(combo, false)] : []));
+  for (const id of shortcutIds) {
+    if (bindings[id] || (id !== "diff" && !rejected[id])) continue;
+    delete bindings[id];
+    if (shortcutCombos({}, id).some(combo => assigned.has(formatCombo(combo, false)))) bindings[id] = null;
+  }
+  return { bindings, rejected };
+}
 
 export function readShortcutSettings(): ShortcutSettings {
   const bindings: ShortcutProfile = {};
   const rejected: ShortcutSettings["rejected"] = {};
   try {
     const data = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-    const assigned = new Set<string>();
     for (const id of shortcutIds) {
       if (!Object.prototype.hasOwnProperty.call(data, id)) continue;
       const combo = typeof data[id] === "string" && parseCombo(data[id]);
       if (!combo) return { bindings: {}, rejected: {} };
       const chord = formatCombo(combo, false);
       if (reserved.has(chord)) rejected[id] = combo;
-      else {
-        bindings[id] = combo;
-        assigned.add(chord);
-      }
+      else bindings[id] = combo;
     }
-    // Older profiles may already own a newly introduced or restored default.
-    for (const id of shortcutIds) {
-      if (bindings[id] || (id !== "diff" && !rejected[id])) continue;
-      if (shortcutCombos({}, id).some(combo => assigned.has(formatCombo(combo, false)))) bindings[id] = null;
-    }
-    return { bindings: validate(bindings), rejected };
+    const settings = resolveDefaults(bindings, rejected);
+    validate(settings.bindings);
+    return settings;
   } catch {
     return { bindings: {}, rejected: {} };
   }

@@ -4,6 +4,7 @@ export type UpdateStatus =
   | "current"
   | "available"
   | "downloading"
+  | "ready"
   | "installing"
   | "installed"
   | "error";

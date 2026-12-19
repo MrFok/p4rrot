@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArchiveRestoreIcon, CircleDotIcon, FolderTreeIcon, HistoryIcon, SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SettingsDialog } from "@/components/workspace-dialogs";
+import { WhatsNewButton } from "./app-updates";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { normalizeP4SidebarOrder } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,8 @@ export function AppSidebar() {
         onSelect={p4.setView}
         onReorder={next => { void updatePrefs({ ...prefs, p4SidebarOrder: next }); }}
       /> : null}
-      <div className="mt-auto">
+      <div className="mt-auto flex flex-col gap-1">
+        <WhatsNewButton />
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

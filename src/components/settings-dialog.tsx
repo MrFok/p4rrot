@@ -1,7 +1,12 @@
+import { UpdatesSettings } from "./app-updates";
 import { DiffDefaultsSettings } from "@/components/diff-defaults-settings";
 import { DiagnosticsSettings } from "./diagnostics-settings";
-import { readShortcutSettings, ReservedShortcut, saveShortcuts, setShortcut, ShortcutConflict, shortcutFileLimit, watchShortcuts } from "@/lib/p4-shortcuts";
-import { formatCombo, isComposingKey, recordedCombo, shortcutCombos, shortcutIds, type ShortcutId } from "@/lib/shortcuts";
+import { CodeFontSettings } from "./code-font-settings";
+import {
+  editShortcut, parseP4Shortcuts, readShortcutSettings, ReservedShortcut, saveShortcutSettings,
+  ShortcutConflict, shortcutFileLimit, watchShortcuts, type ShortcutSettings as ShortcutProfileSettings,
+} from "@/lib/p4-shortcuts";
+import { formatCombo, isComposingKey, recordedCombo, shortcutCombos, shortcutIds, type KeyCombo, type ShortcutId } from "@/lib/shortcuts";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExecutablePicker, useExecutableSetting } from "./executable-picker";
@@ -30,6 +35,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -44,12 +50,11 @@ import { PerforceMark } from "@/components/vcs-icon";
 import { errorMessage, gitApi } from "@/lib/git";
 import { p4Api } from "@/lib/p4";
 import { loadSettingsData } from "@/lib/settings-data";
-import { createSettingsWriter } from "@/lib/settings-writes";
-import { codeFontStyle } from "@/lib/code-font";
-import { AUTO_FETCH_CHOICES, defaultPrefs, normalizeCodeFontFamily, normalizePrefs } from "@/lib/prefs";
+import { createSettingsDraft } from "@/lib/settings-writes";
+import { AUTO_FETCH_CHOICES, normalizePrefs } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
 import type { AppPrefs, TerminalOption } from "@/types/git";
-import { t, type LanguagePreference , useTranslation} from "@/i18n";
+import { t, type LanguagePreference, useTranslation } from "@/i18n";
 
 type SettingsSection = "perforce" | "general" | "shortcuts";
 type GuiTool = { id: string; name: string; installed: boolean };
@@ -71,90 +76,130 @@ export function SettingsDialog({
   onOpenChange: (open: boolean) => void;
 }) {
 
+  const [saving, setSaving] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => { if (!saving) onOpenChange(next); }}>
       <DialogContent aria-describedby={undefined} className="flex h-[min(40rem,calc(100vh-4rem))] w-[min(56rem,calc(100vw-4rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
-        {/* Mounted on each open, so the fields load fresh every time. */}
-        <SettingsForm open={open} initialSection={initialSection} />
+        {open && <SettingsForm initialSection={initialSection} onClose={() => onOpenChange(false)}
+          saving={saving} setSaving={setSaving} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function SettingsForm({ open, initialSection }: { open: boolean; initialSection: SettingsSection }) {
+function SettingsForm({ initialSection, onClose, saving, setSaving }: {
+  initialSection: SettingsSection;
+  onClose: () => void;
+  saving: boolean;
+  setSaving: (value: boolean) => void;
+}) {
   useTranslation();
   const { theme, setTheme } = useTheme();
-  const { prefs, updatePrefs } = useWorkspacePick(["prefs", "updatePrefs"]);
-  const [section, setSection] = useState<SettingsSection>(initialSection);
-  const [route, setRoute] = useState({ open, initialSection });
-  if (route.open !== open || route.initialSection !== initialSection) {
-    setRoute({ open, initialSection });
-    if (open) setSection(initialSection);
+  const { prefs: current, updatePrefs } = useWorkspacePick(["prefs", "updatePrefs"]);
+  const draft = useRef(createSettingsDraft(current));
+  const [{ prefs, dirty }, setDraft] = useState({ prefs: current, dirty: false });
+  const [section, setSection] = useState(initialSection);
+  const [route, setRoute] = useState(initialSection);
+  if (route !== initialSection) {
+    setRoute(initialSection);
+    setSection(initialSection);
   }
+  const [saveError, setSaveError] = useState("");
+  const content = useRef<HTMLDivElement>(null);
+  const shortcuts = useShortcutDraft();
   const [reload, setReload] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [incomplete, setIncomplete] = useState(false);
-  const [terminalId, setTerminalId] = useState(prefs.terminalId);
   const [terminals, setTerminals] = useState<TerminalOption[]>([]);
-  const [editorId, setEditorId] = useState(prefs.editorId);
   const [editors, setEditors] = useState<TerminalOption[]>([]);
   const [guiTools, setGuiTools] = useState<GuiTool[]>([]);
   const [guiToolsReady, setGuiToolsReady] = useState(false);
   const p4Executable = useExecutableSetting("p4", prefs.p4Path, prefs.extraP4Paths, p4Api.checkExecutable,
-    (p4Path, extraP4Paths) => persistPrefs(extraP4Paths ? { p4Path, extraP4Paths } : { p4Path }));
+    (p4Path, extraP4Paths) => stagePrefs(extraP4Paths ? { p4Path, extraP4Paths } : { p4Path }));
   const { load: loadP4Executable } = p4Executable;
-  const [p4Refresh, setP4Refresh] = useState(String(prefs.p4RefreshMinutes));
-  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() =>
-    theme === "light" || theme === "dark" || theme === "system" ? theme : "dark",
-  );
-  const prefsWriter = useRef(createSettingsWriter(prefs));
+  const [themeChoice, setThemeChoice] = useState<ThemeChoice | null>(null);
+  const themeChanged = themeChoice !== null && themeChoice !== theme;
+  const unsaved = dirty || shortcuts.dirty || shortcuts.loading || themeChanged || saving;
 
   useEffect(() => {
     let live = true;
-    const revision = prefsWriter.current.revision;
     void loadSettingsData()
       .then((data) => {
         if (!live) return;
-        const options = data.terminals ?? [];
-        const editorOptions = data.editors ?? [];
-        const prefs = normalizePrefs(data.prefs ?? prefsWriter.current.value);
-        const applyPrefs = data.prefs !== null && revision === prefsWriter.current.revision;
-        if (applyPrefs) setTerminalId(prefs.terminalId);
-        setTerminals(options);
-        if (applyPrefs) setEditorId(prefs.editorId);
-        setEditors(editorOptions);
+        const loadedDraft = data.prefs && draft.current.load(normalizePrefs(data.prefs));
+        if (loadedDraft) setDraft(loadedDraft);
+        setTerminals(data.terminals ?? []);
+        setEditors(data.editors ?? []);
         setGuiTools(data.guiTools ?? []);
         setGuiToolsReady(true);
-        if (applyPrefs) setP4Refresh(String(prefs.p4RefreshMinutes));
-        loadP4Executable(data.p4Executables?.pathP4 ?? null, applyPrefs, prefs.p4Path, prefs.extraP4Paths);
+        const loadedPrefs = loadedDraft?.prefs;
+        loadP4Executable(data.p4Executables?.pathP4 ?? null, !!loadedPrefs, loadedPrefs?.p4Path ?? "", loadedPrefs?.extraP4Paths ?? []);
         setIncomplete(data.incomplete);
         setLoaded(true);
       })
-      .catch((error) => toast.error(errorMessage(error)));
+      .catch(error => {
+        if (live) {
+          setIncomplete(true);
+          toast.error(errorMessage(error));
+        }
+      });
     return () => { live = false; };
   }, [reload, loadP4Executable]);
 
-  async function persistPrefs(patch: Partial<AppPrefs>) {
+  async function stagePrefs(patch: Partial<AppPrefs>) {
+    setDraft(draft.current.stage(patch));
+    return true;
+  }
+
+  const canSave = loaded && !saving && !p4Executable.busy && !shortcuts.loading;
+
+  function validateSection() {
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement && content.current?.contains(active)) active.blur();
+    const invalid = content.current?.querySelector<HTMLInputElement>("input:invalid");
+    if (!invalid) return true;
+    invalid.focus();
+    invalid.reportValidity();
+    return false;
+  }
+
+  function navigate(next: SettingsSection) {
+    if (validateSection()) setSection(next);
+  }
+
+  async function save() {
+    if (!canSave || !validateSection()) return;
+    setSaving(true);
+    setSaveError("");
     try {
-      await prefsWriter.current.save(patch, updatePrefs);
-      if ("p4Path" in patch) setReload((value) => value + 1);
-      return true;
+      const prefsSaved = await draft.current.save(current, updatePrefs);
+      if (shortcuts.dirty) {
+        try {
+          saveShortcutSettings(shortcuts.settings);
+        } catch (error) {
+          setSaveError(shortcutError(error, t(prefsSaved ? "desktop.settingsDialog.shortcutSaveError" : "shortcutSettings.saveError")));
+          return;
+        }
+      }
+      if (themeChanged) setTheme(themeChoice);
+      onClose();
     } catch (error) {
-      toast.error(errorMessage(error));
-      return false;
+      setSaveError(t("desktop.settingsDialog.saveError", { message: errorMessage(error) }));
+    } finally {
+      setSaving(false);
     }
   }
 
   return (
     <>
-      <div className="flex min-h-0 flex-1">
+      <div ref={content} className="flex min-h-0 flex-1" inert={saving}>
         <aside className="flex w-44 shrink-0 flex-col gap-1 border-r p-4">
-          <NavButton active={section === "general"} icon={<SlidersHorizontalIcon />} onClick={() => setSection("general")}>
+          <NavButton active={section === "general"} icon={<SlidersHorizontalIcon />} onClick={() => navigate("general")}>
             {t("desktop.settingsDialog.general")}</NavButton>
-          <NavButton active={section === "perforce"} icon={<PerforceMark />} onClick={() => setSection("perforce")}>
+          <NavButton active={section === "perforce"} icon={<PerforceMark />} onClick={() => navigate("perforce")}>
             Perforce
           </NavButton>
-          <NavButton active={section === "shortcuts"} icon={<KeyboardIcon />} onClick={() => setSection("shortcuts")}>
+          <NavButton active={section === "shortcuts"} icon={<KeyboardIcon />} onClick={() => navigate("shortcuts")}>
             {t("shortcutSettings.nav")}
           </NavButton>
         </aside>
@@ -172,7 +217,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                 <DialogTitle>{t("shortcutSettings.title")}</DialogTitle>
               </DialogHeader>
               <div className="mt-6">
-                <ShortcutSettings />
+                <ShortcutSettings draft={shortcuts} />
               </div>
             </>
           ) : section === "perforce" ? (
@@ -184,9 +229,8 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                 <FieldGroup title={t("desktop.settingsDialog.executable")}>
                   <ExecutablePicker setting={p4Executable} />
                 </FieldGroup>
-                <AvatarSettings ready={loaded} vcs="perforce" provider={prefs.p4AvatarProvider} onSave={async p4AvatarProvider => {
-                  if (!await persistPrefs({p4AvatarProvider})) throw new Error("Could not save the avatar provider.");
-                }} />
+                <AvatarSettings ready={loaded} vcs="perforce" provider={prefs.p4AvatarProvider}
+                  onSave={p4AvatarProvider => stagePrefs({ p4AvatarProvider })} />
                 <FieldGroup title={t("p4.fileTree")}>
                   <SelectField<AppPrefs["p4TreeOrder"]>
                     id="p4-tree-order"
@@ -197,30 +241,29 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                       { id: "depotFirst", label: t("p4.depotFirst") },
                       { id: "workspaceFirst", label: t("p4.workspaceFirst") },
                     ]}
-                    onChange={(p4TreeOrder) => { void persistPrefs({ p4TreeOrder }); }}
+                    onChange={(p4TreeOrder) => { void stagePrefs({ p4TreeOrder }); }}
                   />
                 </FieldGroup>
-                {loaded && <SyncSettings prefs={prefs} save={persistPrefs} />}
+                {loaded && <SyncSettings prefs={prefs} save={stagePrefs} />}
                 <FieldGroup title={t("p4.manual.externalSetting")} hint={t("p4.manual.externalHint")}>
-                  <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-diff-tool" label={t("desktop.settingsDialog.diff_tool")} value={prefs.p4DiffTool} tools={guiTools} ready={guiToolsReady} onChange={(p4DiffTool) => { void persistPrefs({ p4DiffTool }); }} />
-                  <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-merge-tool" label={t("desktop.settingsDialog.merge_tool")} value={prefs.p4MergeTool} tools={guiTools} ready={guiToolsReady} onChange={(p4MergeTool) => { void persistPrefs({ p4MergeTool }); }} />
+                  <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-diff-tool" label={t("desktop.settingsDialog.diff_tool")} value={prefs.p4DiffTool} tools={guiTools} ready={guiToolsReady} onChange={(p4DiffTool) => { void stagePrefs({ p4DiffTool }); }} />
+                  <ToolPicker emptyLabel={t("p4.manual.externalDefault")} id="p4-merge-tool" label={t("desktop.settingsDialog.merge_tool")} value={prefs.p4MergeTool} tools={guiTools} ready={guiToolsReady} onChange={(p4MergeTool) => { void stagePrefs({ p4MergeTool }); }} />
                 </FieldGroup>
                 <FieldGroup title={t("p4.keysTitle")} hint={t("p4.keysHint")}>
-                  <ShortcutSettings onEdit={() => setSection("shortcuts")} />
+                  <ShortcutSettings draft={shortcuts} onEdit={() => navigate("shortcuts")} />
                 </FieldGroup>
                 <FieldGroup title={t("common.refresh")}>
                   <SelectField
                     id="p4-refresh"
                     ready={loaded}
                     label={t("desktop.settingsDialog.refresh_in_the_background")}
-                    value={p4Refresh}
+                    value={String(prefs.p4RefreshMinutes)}
                     options={AUTO_FETCH_CHOICES.map((minutes) => ({
                       id: String(minutes),
                       label: minutes === 0 ? t("desktop.settingsDialog.never") : t("common.everyMinutes", { count: minutes }),
                     }))}
                     onChange={(value) => {
-                      setP4Refresh(value);
-                      void persistPrefs({ p4RefreshMinutes: Number(value) });
+                      void stagePrefs({ p4RefreshMinutes: Number(value) });
                     }}
                   />
                 </FieldGroup>
@@ -243,7 +286,7 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                       { id: "en", label: t("language.english") },
                       { id: "zh-CN", label: t("language.chinese") },
                     ]}
-                    onChange={(language) => { void persistPrefs({ language }); }}
+                    onChange={(language) => { void stagePrefs({ language }); }}
                   />
                 </FieldGroup>
                 <FieldGroup title={t("desktop.settingsDialog.appearance")}>
@@ -251,28 +294,26 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                     id="theme-choice"
                     ready={loaded}
                     label={t("desktop.settingsDialog.theme")}
-                    value={themeChoice}
+                    value={themeChoice ?? (theme === "system" || theme === "light" ? theme : "dark")}
                     options={themeOptions}
-                    onChange={(value) => {
-                      setThemeChoice(value);
-                      setTheme(value);
-                    }}
+                    onChange={setThemeChoice}
                   />
                 </FieldGroup>
+                {loaded && <UpdatesSettings automatic={prefs.automaticUpdates} unsaved={unsaved}
+                  onAutomaticChange={automaticUpdates => { void stagePrefs({ automaticUpdates }); }} />}
                 <DiagnosticsSettings />
-                {loaded && <CodeFontSettings prefs={prefs} save={persistPrefs} />}
-                {loaded && <DiffDefaultsSettings prefs={prefs} save={persistPrefs} />}
+                {loaded && <CodeFontSettings prefs={prefs} save={stagePrefs} />}
+                {loaded && <DiffDefaultsSettings prefs={prefs} save={stagePrefs} />}
                 <FieldGroup title={t("desktop.settingsDialog.external_editor")}>
                   <AppPicker
                     id="editor-app"
                     ready={loaded}
                     options={editors.filter((editor) => editor.available)}
                     catalog={editors.filter((editor) => editor.id !== "system")}
-                    value={editorId}
+                    value={prefs.editorId}
                     fallback={t("desktop.settingsDialog.system_default_app")}
                     onChange={(value) => {
-                      setEditorId(value);
-                      void persistPrefs({ editorId: value });
+                      void stagePrefs({ editorId: value });
                     }}
                   />
                 </FieldGroup>
@@ -282,11 +323,10 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
                     ready={loaded}
                     options={terminals.filter((terminal) => terminal.available)}
                     catalog={terminals.filter((terminal) => terminal.id !== "auto")}
-                    value={terminalId}
+                    value={prefs.terminalId}
                     fallback={t("desktop.settingsDialog.system_default")}
                     onChange={(value) => {
-                      setTerminalId(value);
-                      void persistPrefs({ terminalId: value });
+                      void stagePrefs({ terminalId: value });
                     }}
                   />
                 </FieldGroup>
@@ -296,6 +336,13 @@ function SettingsForm({ open, initialSection }: { open: boolean; initialSection:
         </div>
         </ScrollArea>
       </div>
+      <DialogFooter className="mx-0 mb-0 shrink-0 items-center px-5 py-3">
+        {saveError && <p role="alert" className="min-w-0 flex-1 break-words text-xs text-destructive">{saveError}</p>}
+        <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{t("common.cancel")}</Button>
+        <Button type="button" disabled={!canSave} onClick={() => void save()}>
+          {t(saving ? "desktop.settingsDialog.saving" : "common.save")}
+        </Button>
+      </DialogFooter>
     </>
   );
 }
@@ -395,25 +442,30 @@ function SupportGroup({
 
 function SyncSettings({ prefs, save }: { prefs: AppPrefs; save: (patch: Partial<AppPrefs>) => Promise<boolean> }) {
   const { t } = useTranslation();
-  const [limit, setLimit] = useState(String(prefs.p4SyncFileLimit));
+  const [limit, setLimit] = useState<{ value: string; valid: boolean } | null>(null);
+  const invalid = limit?.valid === false;
   return <FieldGroup title={t("p4.getLatest")}>
     <div className="flex items-center gap-3">
       <label className="flex flex-1 items-center gap-2 text-sm">
         <Checkbox checked={prefs.p4ConfirmLargeSync}
-          onCheckedChange={checked => void save({ p4ConfirmLargeSync: checked === true })} />
+          onCheckedChange={checked => {
+            if (!checked) setLimit(null);
+            void save({ p4ConfirmLargeSync: checked === true });
+          }} />
         {t("p4.syncLimit.enable")}
       </label>
       <Input type="number" min={1} max={1_000_000_000} step={1} required className="w-32"
         aria-label={t("p4.syncLimit.files")} disabled={!prefs.p4ConfirmLargeSync}
-        value={limit} onChange={event => setLimit(event.target.value)}
-        onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
-        onBlur={async event => {
+        value={limit?.value ?? String(prefs.p4SyncFileLimit)} aria-invalid={invalid}
+        onChange={event => {
           const input = event.currentTarget;
-          if (!input.validity.valid || !await save({ p4SyncFileLimit: input.valueAsNumber })) {
-            setLimit(String(prefs.p4SyncFileLimit));
-          }
-        }} />
+          setLimit({ value: input.value, valid: input.validity.valid });
+          if (input.validity.valid) void save({ p4SyncFileLimit: input.valueAsNumber });
+        }}
+        onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+        onBlur={() => { if (!invalid) setLimit(null); }} />
     </div>
+    {invalid && <p role="alert" className="text-xs text-destructive">{t("desktop.settingsDialog.invalidLimit")}</p>}
     <HoverTip label={t("p4.autoResolveAfterSyncHint")}>
       <label className="flex items-center gap-2 text-sm">
         <Checkbox checked={prefs.p4AutoResolveAfterSync}
@@ -421,49 +473,6 @@ function SyncSettings({ prefs, save }: { prefs: AppPrefs; save: (patch: Partial<
         {t("p4.autoResolveAfterSync")}
       </label>
     </HoverTip>
-  </FieldGroup>;
-}
-
-const codeFonts = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Fira Code"];
-
-function CodeFontSettings({ prefs, save }: { prefs: AppPrefs; save: (patch: Partial<AppPrefs>) => Promise<boolean> }) {
-  const { t } = useTranslation();
-  const [family, setFamily] = useState(prefs.codeFontFamily);
-  const [size, setSize] = useState(prefs.codeFontSize);
-  const [custom, setCustom] = useState(Boolean(family) && !codeFonts.includes(family));
-  const codeFontFamily = normalizeCodeFontFamily(family);
-  return <FieldGroup title={t("desktop.settingsDialog.codeFont.title")}>
-    <div className="grid grid-cols-[1fr_7rem] gap-3">
-      <SelectField id="code-font-family" label={t("desktop.settingsDialog.codeFont.family")}
-        value={custom ? "custom" : family || "default"}
-        options={[
-          { id: "default", label: t("desktop.settingsDialog.codeFont.default") },
-          ...codeFonts.map(id => ({ id, label: id })),
-          { id: "custom", label: t("desktop.settingsDialog.codeFont.custom") },
-        ]}
-        onChange={id => {
-          setCustom(id === "custom");
-          if (id === "custom") return;
-          const value = id === "default" ? "" : id;
-          setFamily(value);
-          void save({ codeFontFamily: value });
-        }} />
-      <SelectField id="code-font-size" label={t("desktop.settingsDialog.codeFont.size")} value={String(size)}
-        options={Array.from({ length: 8 }, (_, i) => ({ id: String(i + 11), label: t("desktop.settingsDialog.codeFont.pixels", { size: i + 11 }) }))}
-        onChange={id => { setSize(Number(id)); void save({ codeFontSize: Number(id) }); }} />
-    </div>
-    {custom && <Input aria-label={t("desktop.settingsDialog.codeFont.name")} maxLength={100} value={family}
-      onChange={event => setFamily(event.target.value)}
-      onBlur={() => { setFamily(codeFontFamily); void save({ codeFontFamily }); }} />}
-    <div className="flex items-center gap-2">
-      <code className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1" style={codeFontStyle({ codeFontFamily, codeFontSize: size })}>{t("desktop.settingsDialog.codeFont.sample")}</code>
-      <Button type="button" variant="outline" size="sm" onClick={() => {
-        setCustom(false);
-        setFamily(defaultPrefs.codeFontFamily);
-        setSize(defaultPrefs.codeFontSize);
-        void save({ codeFontFamily: defaultPrefs.codeFontFamily, codeFontSize: defaultPrefs.codeFontSize });
-      }}>{t("desktop.settingsDialog.codeFont.reset")}</Button>
-    </div>
   </FieldGroup>;
 }
 
@@ -715,7 +724,8 @@ const shortcutLabels: Record<ShortcutId, string> = {
   settings: "common.settings",
 };
 
-function ShortcutRow({ id, keys, custom, disabled, reservedKey }: {
+function ShortcutRow({ id, keys, custom, disabled, reservedKey, onChange }: {
+  onChange: (id: ShortcutId, combo: KeyCombo | null) => void;
   id: ShortcutId; keys: string[]; custom: boolean; disabled: boolean; reservedKey?: string;
 }) {
   const { t } = useTranslation();
@@ -738,7 +748,7 @@ function ShortcutRow({ id, keys, custom, disabled, reservedKey }: {
       const combo = recordedCombo(event);
       if (!combo) return setError(t("shortcutSettings.invalid"));
       try {
-        setShortcut(id, combo);
+        onChange(id, combo);
         setRecording(false);
         setError("");
       } catch (cause) {
@@ -747,11 +757,11 @@ function ShortcutRow({ id, keys, custom, disabled, reservedKey }: {
     }
     window.addEventListener("keydown", record, true);
     return () => window.removeEventListener("keydown", record, true);
-  }, [id, recording, t]);
+  }, [id, recording, t, onChange]);
 
   function reset() {
     try {
-      setShortcut(id, null);
+      onChange(id, null);
       setError("");
     } catch (cause) {
       setError(shortcutError(cause, t("shortcutSettings.saveError")));
@@ -791,34 +801,52 @@ function shortcutError(error: unknown, fallback: string) {
   }) : fallback;
 }
 
-function ShortcutSettings({ onEdit }: { onEdit?: () => void }) {
-  const { t } = useTranslation();
-  const input = useRef<HTMLInputElement>(null);
-  const [{ bindings, rejected }, setSettings] = useState(readShortcutSettings);
-  const [query, setQuery] = useState("");
+function useShortcutDraft() {
+  const [saved, setSaved] = useState(readShortcutSettings);
+  const [draft, setDraft] = useState<ShortcutProfileSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => watchShortcuts(() => {
-    setSettings(readShortcutSettings());
+  const [status, setStatus] = useState("");
+  const settings = draft ?? saved;
+
+  useEffect(() => watchShortcuts(() => setSaved(readShortcutSettings())), []);
+
+  function change(id: ShortcutId, combo: KeyCombo | null) {
+    setDraft(editShortcut(settings, id, combo));
     setError("");
-  }), []);
+    setStatus("");
+  }
 
   async function load(file: File | null) {
     setLoading(true);
     setError("");
+    setStatus("");
     try {
       if (file && (!file.size || file.size > shortcutFileLimit)) throw new Error("Invalid file size");
-      const xml = file ? await file.text() : null;
-      if (!input.current) return;
-      const count = saveShortcuts(xml);
-      toast.success(count ? t("p4.keysImported", { count }) : t("shortcutSettings.restored"));
+      const bindings = file ? parseP4Shortcuts(await file.text()) : {};
+      setDraft({ bindings, rejected: {} });
+      const count = Object.keys(bindings).length;
+      setStatus(count ? t("p4.keysImported", { count }) : t("shortcutSettings.restored"));
     } catch (cause) {
-      setError(shortcutError(cause, t(file ? "p4.keysError" : "shortcutSettings.saveError")));
+      setError(shortcutError(cause, t("p4.keysError")));
     } finally {
       setLoading(false);
     }
   }
 
+  const dirty = draft !== null && shortcutIds.some(id => {
+    const before = saved.rejected[id] ?? saved.bindings[id];
+    const after = draft.rejected[id] ?? draft.bindings[id];
+    return before && after ? formatCombo(before, false) !== formatCombo(after, false) : before !== after;
+  });
+  return { settings, dirty, change, loading, load, error, status };
+}
+
+function ShortcutSettings({ draft, onEdit }: { draft: ReturnType<typeof useShortcutDraft>; onEdit?: () => void }) {
+  const { t } = useTranslation();
+  const input = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const { settings: { bindings, rejected }, change, loading, load, error, status } = draft;
   const search = query.trim().toLowerCase();
   const rows = shortcutIds.filter(id => t(shortcutLabels[id]).toLowerCase().includes(search)
     || [...shortcutCombos(bindings, id), rejected[id]].some(combo => combo && [formatCombo(combo), formatCombo(combo, false)]
@@ -838,12 +866,13 @@ function ShortcutSettings({ onEdit }: { onEdit?: () => void }) {
     </div>
     <p className="text-xs text-muted-foreground">{t("shortcutSettings.importHint")}</p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {status && <p role="status" className="text-xs text-muted-foreground">{status}</p>}
     {!onEdit && <>
       <Input type="search" value={query} onChange={event => setQuery(event.target.value)}
         placeholder={t("shortcutSettings.search")} aria-label={t("shortcutSettings.search")} />
       <div className="divide-y">
         {!rows.length && <p role="status" className="py-4 text-center text-sm text-muted-foreground">{t("shortcutSettings.empty")}</p>}
-        {rows.map(id => <ShortcutRow key={id} id={id} disabled={loading} custom={!!bindings[id]}
+        {rows.map(id => <ShortcutRow key={id} id={id} onChange={change} disabled={loading} custom={!!bindings[id]}
           reservedKey={rejected[id] && formatCombo(rejected[id])}
           keys={shortcutCombos(bindings, id).map(combo => formatCombo(combo))} />)}
       </div>
