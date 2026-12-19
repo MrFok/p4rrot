@@ -66,9 +66,9 @@ async function waitForServer() {
   }
 }
 
-function createClient(workspace = sample) {
+function createClient(workspace = sample, exclusions = "") {
   const { user, client, cwd } = workspace;
-  p4(["client", "-i"], `Client: ${client}\nOwner: ${user}\nRoot: ${cwd}\nView:\n\t//depot/... //${client}/...\n`, workspace);
+  p4(["client", "-i"], `Client: ${client}\nOwner: ${user}\nRoot: ${cwd}\nView:\n\t//depot/... //${client}/...\n${exclusions}`, workspace);
 }
 
 const conflicts = ["resolve/manual.txt", "resolve/yours.txt", "resolve/theirs.txt"];
@@ -77,6 +77,22 @@ async function writeResolveFiles(cwd, side, lines, byte) {
   for (const file of conflicts) await writeFile(join(cwd, file), side);
   await writeFile(join(cwd, "resolve/clean.txt"), lines.join(EOL) + EOL);
   await writeFile(join(cwd, "resolve/data.bin"), Buffer.from([0, byte, 255]));
+}
+
+async function seedSearch() {
+  createClient(sample, "\t-//depot/mixed/excluded.txt //test-client/mixed/excluded.txt\n");
+  await mkdir(peer.cwd);
+  createClient(peer);
+  await mkdir(join(peer.cwd, "mixed"));
+  const files = ["excluded", "never", "missing", "outdated"].map(name => "mixed/" + name + ".txt");
+  for (const name of files) await writeFile(join(peer.cwd, name), "first\n");
+  p4(["add", ...files], undefined, peer);
+  p4(["submit", "-d", "Mixed mapped files"], undefined, peer);
+  p4(["sync", "mixed/missing.txt", "mixed/outdated.txt"]);
+  await rm(join(root, "mixed/missing.txt"), { force: true });
+  p4(["edit", "mixed/outdated.txt"], undefined, peer);
+  await appendFile(join(peer.cwd, "mixed/outdated.txt"), "newer\n");
+  p4(["submit", "-d", "New revision"], undefined, peer);
 }
 
 async function seedWorkspace() {
@@ -159,6 +175,7 @@ async function seedMfa() {
   return secret;
 }
 
+const search = process.argv.includes("--search");
 const mfa = process.argv.includes("--mfa");
 let server = startServer();
 try {
@@ -168,9 +185,10 @@ try {
     const { comparePreviews } = await import("./compare-p4.mjs");
     await comparePreviews(root, p4);
   } else {
-    env.P4RROT_TEST_PASSWORD = await (mfa ? seedMfa() : seedWorkspace());
+    if (search) await seedSearch();
+    else env.P4RROT_TEST_PASSWORD = await (mfa ? seedMfa() : seedWorkspace());
     const test = spawn("cargo", ["test", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--lib",
-      mfa ? "isolated_perforce_mfa" : "isolated_perforce_workspace", "--", "--ignored", "--nocapture"], { env, windowsHide: true, stdio: "inherit" });
+      search ? "bench_isolated_search" : mfa ? "isolated_perforce_mfa" : "isolated_perforce_workspace", "--", "--ignored", "--nocapture"], { env, windowsHide: true, stdio: "inherit" });
     const [code] = await once(test, "exit");
     process.exitCode = code ?? 1;
   }

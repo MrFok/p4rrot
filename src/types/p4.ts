@@ -137,12 +137,16 @@ export interface P4DirEntry extends P4StatusFlags {
 }
 
 export interface P4EntryStatus extends P4StatusFlags {
+  mappedHead?: boolean;
   path: string;
   status: string;
   detail: string;
 }
 
 export interface P4FileSearch {
+  skipped?: number;
+  generated?: number;
+  incomplete?: boolean;
   hits: P4DirEntry[];
   truncated: boolean;
   scope: string;

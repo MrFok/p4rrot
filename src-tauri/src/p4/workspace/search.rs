@@ -32,6 +32,9 @@ pub(super) struct Walker {
     relative_to: Option<PathBuf>,
     candidate: String,
     prefix_len: usize,
+    skipped: usize,
+    generated: usize,
+    published: bool,
 }
 
 impl Walker {
@@ -46,6 +49,9 @@ impl Walker {
             query: needle,
             candidate: String::new(),
             prefix_len: 0,
+            skipped: 0,
+            generated: 0,
+            published: false,
         }
     }
 
@@ -66,13 +72,15 @@ impl Walker {
         }
         let mut scanned = 0;
         // Sparse queries can show their first matches before the entire tree is walked.
-        while hits.len() < PAGE_SIZE && (hits.is_empty() || scanned < ENTRIES_PER_SCAN) {
+        while hits.len() < PAGE_SIZE
+            && (self.published || hits.is_empty() || scanned < ENTRIES_PER_SCAN)
+        {
             if cancelled.load(Ordering::Relaxed) {
                 return Err(AppError::cancelled());
             }
             let Some(read) = self.current.as_mut() else {
                 if let Some(root) = self.root.take() {
-                    self.current = fs::read_dir(root).ok();
+                    self.current = Some(fs::read_dir(root)?);
                     continue;
                 }
                 let Some(dir) = self.directories.pop_front() else {
@@ -91,7 +99,12 @@ impl Walker {
                         self.candidate.push('/');
                         self.prefix_len = self.candidate.len();
                     }
-                    self.current = fs::read_dir(dir).ok();
+                    match fs::read_dir(dir) {
+                        Ok(read) => self.current = Some(read),
+                        Err(_) => self.skipped += 1,
+                    }
+                } else {
+                    self.skipped += 1;
                 }
                 continue;
             };
@@ -101,18 +114,25 @@ impl Walker {
             };
             scanned += 1;
             let Ok(entry) = entry else {
+                self.skipped += 1;
                 continue;
             };
             let Ok(kind) = entry.file_type() else {
+                self.skipped += 1;
                 continue;
             };
             if kind.is_symlink() {
+                self.skipped += 1;
                 continue;
             }
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
-            if kind.is_dir() && !generated_dir(&name) {
-                self.directories.push_back(entry.path());
+            if kind.is_dir() {
+                if generated_dir(&name) {
+                    self.generated += 1;
+                } else {
+                    self.directories.push_back(entry.path());
+                }
             }
             if self.matches(&name) {
                 let mut hit = plain_dir(&name, &entry.path());
@@ -120,6 +140,7 @@ impl Walker {
                 hits.push(hit);
             }
         }
+        self.published = true;
         Ok((hits, true))
     }
 }
@@ -148,18 +169,21 @@ impl WorkspaceSearch {
             if !root.is_dir() {
                 return Err(AppError::msg("Workspace folder was not found."));
             }
-            let (mut hits, truncated) = self
-                .walker
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .page(&self.cancelled)?;
+            let mut walker = self.walker.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut hits, truncated) = walker.page(&self.cancelled)?;
+            let skipped = walker.skipped;
+            let generated = walker.generated;
+            drop(walker);
             include_search_parents(root, &mut hits);
             let mut page = P4FileSearch {
+                skipped,
+                generated,
                 hits,
                 truncated,
                 scope: String::new(),
             };
             names(&page);
+            activity::check_cancelled()?;
             annotate_ignored(&env_for(&self.connection), &mut page.hits);
             activity::check_cancelled()?;
             let (mut files, dirs): (Vec<_>, Vec<_>) =
@@ -188,6 +212,18 @@ mod traversal_tests;
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn reports_skipped_generated_and_disappearing_directories() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("Binaries")).unwrap();
+        fs::write(root.path().join("Binaries/asset.bin"), []).unwrap();
+        let mut walk = Walker::new(root.path().into(), "asset");
+        walk.directories.push_back(root.path().join("vanished"));
+        let (hits, more) = walk.page(&false.into()).unwrap();
+        assert!(!more && hits.is_empty());
+        assert_eq!((walk.generated, walk.skipped), (1, 1));
+    }
+
     #[test]
     fn pages_resume_at_the_next_entry_and_observe_cancellation() {
         let root = tempfile::tempdir().unwrap();

@@ -225,6 +225,14 @@ fn check_sync_count(connection: &P4Connection, initial_change: &str) {
     assert_eq!(sync_count(connection, &paths, None).unwrap(), 0);
     review::run(connection, &["sync", "//depot/art/notes.txt#none"]).unwrap();
 
+    let rows = listing_status(connection, "art", false).unwrap();
+    let absent = rows
+        .iter()
+        .find(|row| std::path::Path::new(&row.path) == notes)
+        .unwrap();
+    assert!(absent.mapped_head);
+    assert_eq!(absent.flags.have_rev, Some(0));
+    assert!(!notes.exists());
     let have = || review::run(connection, &["have", "//depot/..."]).unwrap();
     let before = have();
     assert_eq!(sync_count(connection, &[], None).unwrap(), 1);

@@ -12,7 +12,10 @@ struct Manifest {
 
 impl Manifest {
     fn create(files: usize) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::populate(tempfile::tempdir().unwrap(), files)
+    }
+
+    fn populate(root: TempDir, files: usize) -> Self {
         let mut all = Vec::with_capacity(files);
         let mut duplicates = Vec::new();
         let mut unicode = Vec::new();
@@ -231,4 +234,115 @@ fn bench_workspace_search_traversal() {
     // Cold means first traversal after fixture creation; OS caches are not flushed.
     manifest.check("cold");
     manifest.check("warm");
+}
+
+#[test]
+#[ignore = "npm run test:p4 -- --search creates an isolated client and depot"]
+fn bench_isolated_search() {
+    let root = std::env::var("P4RROT_TEST_ROOT").unwrap();
+    let port = std::env::var("P4PORT").unwrap();
+    assert!(port.starts_with("127.0.0.1:"));
+    let client = P4Connection {
+        root: root.clone(),
+        port,
+        user: "sample".into(),
+        client: "test-client".into(),
+        charset: String::new(),
+        server: String::new(),
+        stream: None,
+    };
+    let have = || run_ok(&env_for(&client), &["have", "//depot/mixed/..."], None).unwrap();
+    let before = have();
+    let rows = listing_status(&client, "mixed", false).unwrap();
+    let mapped = |name: &str| {
+        rows.iter()
+            .find(|row| row.mapped_head && row.path.ends_with(name))
+    };
+    assert!(mapped("excluded.txt").is_none());
+    assert_eq!(mapped("never.txt").unwrap().flags.have_rev, Some(0));
+    assert_eq!(mapped("missing.txt").unwrap().flags.have_rev, Some(1));
+    assert!(mapped("outdated.txt").unwrap().flags.stale);
+    assert_eq!(have(), before);
+    let local = list_dir(&client, "mixed", |_| {}).unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].name, "outdated.txt");
+    for size in [10_000, 100_000] {
+        let dir = tempfile::Builder::new()
+            .prefix("bench-")
+            .tempdir_in(&root)
+            .unwrap();
+        let fixture = Manifest::populate(dir, size);
+        let folder = fixture.root.path().file_name().unwrap().to_str().unwrap();
+        let spec = format!("{folder}/.../asset-shared.bin");
+        let env = env_for(&client);
+        run_ok(&env, &["add", "-t", "binary", &spec], None).unwrap();
+        run_ok(&env, &["submit", "-d", "Search fixture", &spec], None).unwrap();
+        let target = P4Connection {
+            root: fixture.root.path().to_str().unwrap().into(),
+            ..client.clone()
+        };
+        for pass in ["cold", "warm"] {
+            for (query, expected) in [
+                ("shared.bin", fixture.duplicates.as_slice()),
+                (
+                    "\u{6a21}\u{578b}-\u{41b}\u{423}\u{41d}\u{410}",
+                    fixture.unicode.as_slice(),
+                ),
+                (r"models\asset-00002", &fixture.all[2..3]),
+                ("zone-0000/models/asset-shared", &fixture.duplicates[..1]),
+                ("no-such-file", &[]),
+            ] {
+                let mut remaining = expected.iter().cloned().collect::<BTreeSet<_>>();
+                let search = WorkspaceSearch::new(target.clone(), query);
+                let mut first = None;
+                let mut bytes = 0;
+                let start = Instant::now();
+                loop {
+                    let page = search
+                        .page(|p| {
+                            if !p.hits.is_empty() {
+                                first.get_or_insert(start.elapsed());
+                            }
+                        })
+                        .unwrap();
+                    bytes += serde_json::to_vec(&page).unwrap().len();
+                    let count = page.hits.iter().filter(|hit| !hit.dir).count();
+                    fixture.check_page(query, &page.hits, count, &mut remaining);
+                    for hit in page.hits.iter().filter(|h| h.name == "asset-shared.bin") {
+                        assert_eq!(hit.flags.have_rev, Some(1));
+                    }
+                    if !page.truncated {
+                        break;
+                    }
+                }
+                assert!(remaining.is_empty());
+                eprintln!("search {size} {pass} {query:?} hits={} names={first:?} complete={:?} payload={bytes}",expected.len(),start.elapsed());
+            }
+            let start = Instant::now();
+            let depot = search_depot(&client, &format!("//depot/{folder}/shared.bin")).unwrap();
+            let actual = depot
+                .hits
+                .iter()
+                .map(|hit| hit.path.as_str())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(actual.len(), fixture.duplicates.len().min(200));
+            assert_eq!(depot.truncated, size == 100_000);
+            assert!(actual.iter().all(|path| path
+                .strip_prefix(&format!("//depot/{folder}/"))
+                .is_some_and(|rel| fixture.duplicates.contains(&PathBuf::from(rel)))));
+            eprintln!(
+                "depot {size} {pass} hits={} complete={:?}",
+                actual.len(),
+                start.elapsed()
+            );
+            let search = Arc::new(WorkspaceSearch::new(target.clone(), "asset-"));
+            let mut cancel = None;
+            let result = search.page(|_| {
+                cancel = Some(Instant::now());
+                tauri::Resource::close(search.clone());
+            });
+            assert!(result.unwrap_err().is_cancelled());
+            eprintln!("cancel {size} {pass} {:?}", cancel.unwrap().elapsed());
+        }
+    }
 }

@@ -30,7 +30,7 @@ export function useWorkspaceSearch(connection: P4Connection | null, query: strin
       close();
       if (!live) return;
       if (!isCancelled(error)) notifyP4Error(errorMessage(error));
-      setView({ key, result: { hits: [...seen.values()], truncated: false, scope: "" } });
+      setView({ key, result: { hits: [...seen.values()], truncated: false, incomplete: true, scope: "" } });
     }
     function merge(page: P4FileSearch, final: boolean) {
       if (!live) return;

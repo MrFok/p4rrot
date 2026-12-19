@@ -248,6 +248,8 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
 fn search_depot_roots(env: &P4Env, plan: DepotSearchPlan) -> AppResult<P4FileSearch> {
     if plan.roots.is_empty() {
         return Ok(P4FileSearch {
+            skipped: 0,
+            generated: 0,
             hits: Vec::new(),
             truncated: false,
             scope: plan.scope,
@@ -286,6 +288,8 @@ fn search_depot_roots(env: &P4Env, plan: DepotSearchPlan) -> AppResult<P4FileSea
     }
     apply_depot_status(&mut hits, statuses);
     Ok(P4FileSearch {
+        skipped: 0,
+        generated: 0,
         hits,
         truncated,
         scope: plan.scope,
@@ -574,6 +578,14 @@ fn statuses_from(env: &P4Env, paths: &[String], depot: bool) -> Vec<P4EntryStatu
         depots.push(depot_path);
         locals.push(local);
         rows.push(P4EntryStatus {
+            mapped_head: !depot
+                && flags.head_rev.is_some()
+                && !record.contains_key("unmap")
+                && !matches!(
+                    field(record, "headAction").as_str(),
+                    "delete" | "move/delete" | "purge"
+                )
+                && !matches!(field(record, "action").as_str(), "delete" | "move/delete"),
             path,
             status,
             detail,
@@ -716,7 +728,7 @@ pub(super) fn annotate_paths(connection: &P4Connection, files: &mut [P4DirEntry]
         .iter()
         .map(|file| workspace_file_spec(&connection.root, &file.path))
         .collect();
-    for chunk in paths.chunks(40) {
+    for chunk in cli::file_batches(&paths) {
         for record in fstat_records(&env, chunk, connection.stream.as_deref()) {
             let client_file = field(&record, "clientFile");
             if client_file.is_empty() {
@@ -883,9 +895,9 @@ fn action_status(action: &str) -> (String, String) {
     }
 }
 
-const FSTAT_FIELDS: &str = "clientFile depotFile haveRev headRev action change ourLock otherOpen otherLock unresolved otherOpen0 otherAction0 otherChange0 otherOpen1 otherAction1 otherChange1 otherOpen2 otherAction2 otherChange2 otherOpen3 otherAction3 otherChange3";
+const FSTAT_FIELDS: &str = "clientFile depotFile haveRev headRev headAction action change ourLock otherOpen otherLock unresolved otherOpen0 otherAction0 otherChange0 otherOpen1 otherAction1 otherChange1 otherOpen2 otherAction2 otherChange2 otherOpen3 otherAction3 otherChange3";
 const FSTAT_FIELDS_BASIC: &str =
-    "clientFile depotFile haveRev headRev action change otherOpen otherLock unresolved";
+    "clientFile depotFile haveRev headRev headAction action change otherOpen otherLock unresolved";
 
 fn fstat_records(env: &P4Env, paths: &[String], stream: Option<&str>) -> Vec<ZtagRecord> {
     if paths.is_empty() {
@@ -1604,6 +1616,7 @@ Description:
         apply_depot_status(
             &mut hits,
             vec![P4EntryStatus {
+                mapped_head: false,
                 path: "//d/a".into(),
                 status,
                 detail,
@@ -1653,6 +1666,7 @@ Description:
         );
 
         let wire = serde_json::to_value(P4EntryStatus {
+            mapped_head: false,
             path: "//depot/a.txt".into(),
             status: "conflict".into(),
             detail: "Needs resolve".into(),

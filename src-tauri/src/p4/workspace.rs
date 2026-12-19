@@ -203,6 +203,8 @@ pub struct P4PathHistoryRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4FileSearch {
+    pub skipped: usize,
+    pub generated: usize,
     pub hits: Vec<P4DirEntry>,
     pub truncated: bool,
     /// Depot search tells the user which path was scanned. Empty for a workspace search.
@@ -246,6 +248,7 @@ pub struct P4DirEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P4EntryStatus {
+    pub mapped_head: bool,
     pub path: String,
     pub status: String,
     pub detail: String,
