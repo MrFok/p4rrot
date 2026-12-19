@@ -356,6 +356,17 @@ fn check_partial_submit(connection: &P4Connection) {
     let fingerprint = updated.shelf_fingerprint.unwrap();
     delete_shelf(connection, &id, &fingerprint).unwrap();
 
+    let checked = std::path::Path::new(&connection.root).join("checked file.txt");
+    std::fs::remove_file(&checked).unwrap();
+    assert!(numbered(&paths, true).is_err());
+    assert_eq!(opened(&id).0, paths[..1]);
+    let (moved, _) = opened("default");
+    assert!(moved.contains(&paths[1]));
+    assert!(moved.contains(&paths[2]));
+
+    std::fs::write(checked, "checked file.txt").unwrap();
+    assert!(numbered(&paths, true).is_err());
+    reopen(connection, &id, &paths[1..]).unwrap();
     numbered(&paths, true).unwrap();
     let submitted_change = submitted(connection, "", "", 1, None)
         .unwrap()
