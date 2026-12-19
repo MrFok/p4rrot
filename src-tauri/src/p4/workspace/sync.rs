@@ -155,6 +155,23 @@ fn sync_batches(paths: &[String]) -> impl Iterator<Item = &[String]> {
         .chain(revision_batches(paths))
 }
 
+fn run_sync_batches(
+    paths: &[String],
+    mut run: impl FnMut(&[String], &mut SyncOutput) -> AppResult<bool>,
+) -> AppResult<SyncSummary> {
+    let mut output = SyncOutput::default();
+    let mut start = 0;
+    for chunk in sync_batches(paths) {
+        if !run(chunk, &mut output)? {
+            let mut summary = output.finish(false);
+            summary.interrupted_batch = Some([start, start + chunk.len()]);
+            return Ok(summary);
+        }
+        start += chunk.len();
+    }
+    Ok(output.finish(true))
+}
+
 pub fn sync(
     connection: &P4Connection,
     paths: &[String],
@@ -163,22 +180,10 @@ pub fn sync(
 ) -> AppResult<P4SyncResult> {
     let paths = latest_specs(&connection.root, paths);
     let env = env_for(connection);
-    let mut output = SyncOutput::default();
-    let mut success = true;
-    for chunk in sync_batches(&paths) {
-        if !sync_paths(
-            &env,
-            chunk,
-            SyncFlags::default(),
-            "",
-            &mut progress,
-            &mut output,
-        )? {
-            success = false;
-            break;
-        }
-    }
-    let auto_resolve = if success && auto_resolve {
+    let output = run_sync_batches(&paths, |chunk, output| {
+        sync_paths(&env, chunk, SyncFlags::default(), "", &mut progress, output)
+    })?;
+    let auto_resolve = if !output.failed && auto_resolve {
         let mut scope = paths;
         if scope.is_empty() {
             if !valid_client_name(&connection.client) {
@@ -198,7 +203,7 @@ pub fn sync(
         None
     };
     Ok(P4SyncResult {
-        output: output.finish(success),
+        output,
         auto_resolve,
     })
 }
@@ -275,30 +280,26 @@ pub fn get_revision(
 ) -> AppResult<RevisionOutput> {
     let env = env_for(connection);
     let (paths, suffix, flags) = revision_specs(&env, &connection.root, request)?;
+    if !request.preview {
+        let summary = run_sync_batches(&paths, |chunk, output| {
+            sync_paths(&env, chunk, flags, &suffix, &mut progress, output)
+        })?;
+        return Ok(RevisionOutput::Summary(summary));
+    }
     let mut output = String::new();
-    let mut summary = SyncOutput::default();
-    let mut success = true;
     for chunk in revision_batches(&paths) {
-        if request.preview {
-            progress("Previewing");
-            let text = run_owned(&env, &sync_args(chunk, false, false, flags), None)?;
-            output.push_str(&text);
-            if output.lines().count() > REVISION_PREVIEW_LINES {
-                output = output
-                    .lines()
-                    .take(REVISION_PREVIEW_LINES)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                output.push_str("\nPreview truncated.");
-                break;
-            }
-        } else if !sync_paths(&env, chunk, flags, &suffix, &mut progress, &mut summary)? {
-            success = false;
+        progress("Previewing");
+        let text = run_owned(&env, &sync_args(chunk, false, false, flags), None)?;
+        output.push_str(&text);
+        if output.lines().count() > REVISION_PREVIEW_LINES {
+            output = output
+                .lines()
+                .take(REVISION_PREVIEW_LINES)
+                .collect::<Vec<_>>()
+                .join("\n");
+            output.push_str("\nPreview truncated.");
             break;
         }
-    }
-    if !request.preview {
-        return Ok(RevisionOutput::Summary(summary.finish(success)));
     }
     if output.trim().is_empty() {
         output = "Up to date.".to_string();
@@ -642,6 +643,25 @@ fn parallel_rejected(message: &str) -> bool {
 mod tests {
     use super::super::local_unc_path;
     use super::*;
+
+    #[test]
+    fn failed_transfer_reports_the_interrupted_target_range_and_stops() {
+        let paths = ["first".into(), "x".repeat(SYNC_ARG_BYTES), "last".into()];
+        let mut calls = 0;
+        let summary = run_sync_batches(&paths, |_, output| {
+            calls += 1;
+            if calls == 1 {
+                output.record("//depot/first#2 - updating /work/first");
+            }
+            Ok(calls == 1)
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        let result = serde_json::to_value(summary).unwrap();
+        assert_eq!(result["interruptedBatch"], serde_json::json!([1, 2]));
+        assert_eq!(result["updated"], 1);
+        assert_eq!(result["failed"], true);
+    }
 
     #[test]
     fn latest_estimates_keep_workspace_and_tree_scopes() {

@@ -23,6 +23,12 @@ pub enum P4FileSource {
         path: String,
         change_id: String,
     },
+    ShelfWorkspace {
+        path: String,
+        change_id: String,
+        swapped: bool,
+        fingerprint: String,
+    },
     Revision {
         path: String,
         revision: String,
@@ -98,7 +104,9 @@ pub(super) fn file_versions(
         P4FileSource::Resolve { path } => {
             super::workspace::resolve_file_versions(connection, path)?
         }
-        P4FileSource::Stream { .. } => return Err(AppError::msg("Choose an image file.")),
+        P4FileSource::Stream { .. } | P4FileSource::ShelfWorkspace { .. } => {
+            return Err(AppError::msg("Choose an image file."))
+        }
         P4FileSource::Compare { request } => (
             version(connection, &request.path, &request.base)?,
             version(connection, &request.path, &request.head)?,
@@ -179,6 +187,14 @@ pub(super) fn file_versions(
 }
 
 pub fn image_pair(connection: &P4Connection, source: &P4FileSource) -> AppResult<ImagePair> {
+    if matches!(source, P4FileSource::ShelfWorkspace { .. }) {
+        let pair = super::external_file_pair(connection, source, MAX_IMAGE_BYTES)?;
+        let preview = |bytes: &[u8]| image_preview(&pair.path, bytes, bytes.len() as u64, false);
+        return Ok(ImagePair {
+            before: pair.before.as_deref().map(preview).transpose()?,
+            after: pair.after.as_deref().map(preview).transpose()?,
+        });
+    }
     let (base, head) = file_versions(connection, source)?;
     Ok(ImagePair {
         before: image(connection, &base)?,

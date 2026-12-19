@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
@@ -221,157 +220,28 @@ pub(crate) fn kill_pid(pid: u32) {
     crate::platform::kill_process_tree(pid);
 }
 
-/// One `p4` invocation that a newer call can cancel.
-///
-/// Depot filename search scans a large `db.rev` range. Typing again has to
-/// kill the previous child or several full scans pile up on the server.
-pub struct P4Job {
-    generation: AtomicU64,
-    pid: Mutex<Option<u32>>,
-}
-
-impl P4Job {
-    pub const fn new() -> Self {
-        Self {
-            generation: AtomicU64::new(0),
-            pid: Mutex::new(None),
-        }
-    }
-
-    pub fn cancel(&self) {
-        self.advance();
-    }
-
-    pub fn begin(&self) -> u64 {
-        self.advance()
-    }
-
-    pub fn current(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
-    }
-
-    pub fn run(&self, env: &P4Env, args: &[&str], generation: u64) -> AppResult<Option<String>> {
-        if self.current() != generation {
-            return Ok(None);
-        }
-        let Some(output) = self.spawn_wait(env, args, generation)? else {
-            return Ok(None);
-        };
-        if self.current() != generation {
-            return Ok(None);
-        }
-        match finish(output) {
-            Ok(text) if self.current() == generation => Ok(Some(text)),
-            Ok(_) => Ok(None),
-            Err(_) if self.current() != generation => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn advance(&self) -> u64 {
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let previous = current.take();
-        drop(current);
-        if let Some(pid) = previous {
-            kill_pid(pid);
-        }
-        generation
-    }
-
-    fn clear_pid(&self, pid: u32) {
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        if *current == Some(pid) {
-            *current = None;
-        }
-    }
-
-    fn spawn_wait(
-        &self,
-        env: &P4Env,
-        args: &[&str],
-        generation: u64,
-    ) -> AppResult<Option<std::process::Output>> {
-        if self.current() != generation {
-            return Ok(None);
-        }
-        let program = require_p4()?;
-        let mut command = prepared(program, env, args);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-        let mut child = command
-            .spawn()
-            .map_err(|err| trace.failed(p4_start_error(command.get_program(), err)))?;
-        let pid = child.id();
-        let mut current = self.pid.lock().unwrap_or_else(|err| err.into_inner());
-        if self.current() != generation {
-            drop(current);
-            kill_pid(pid);
-            let _ = child.wait();
-            return Ok(None);
-        }
-        *current = Some(pid);
-        drop(current);
-        match child.wait_with_output() {
-            Ok(output) => {
-                trace.finish(
-                    if self.current() != generation {
-                        Status::Cancelled
-                    } else if output.status.success() {
-                        Status::Success
-                    } else {
-                        Status::Failure
-                    },
-                    (&output).into(),
-                    None,
-                );
-                self.clear_pid(pid);
-                if self.current() != generation {
-                    Ok(None)
-                } else {
-                    Ok(Some(output))
-                }
-            }
-            Err(err) => {
-                self.clear_pid(pid);
-                if self.current() != generation {
-                    Ok(None)
-                } else {
-                    Err(AppError::msg(err.to_string()))
-                }
-            }
-        }
-    }
-}
-
 #[derive(Default)]
 struct P4Jobs {
-    jobs: Mutex<HashMap<P4Env, Weak<P4Job>>>,
+    jobs: Mutex<HashMap<P4Env, Weak<activity::ReadCancellation>>>,
 }
 
 impl P4Jobs {
-    fn get(&self, env: &P4Env) -> Arc<P4Job> {
+    fn begin(&self, env: &P4Env) -> Arc<activity::ReadCancellation> {
         let mut jobs = self.jobs.lock().unwrap_or_else(|err| err.into_inner());
         jobs.retain(|_, job| job.strong_count() != 0);
-        if let Some(job) = jobs.get(env).and_then(Weak::upgrade) {
-            return job;
+        let job = Arc::new(activity::ReadCancellation::default());
+        if let Some(previous) = jobs
+            .insert(env.clone(), Arc::downgrade(&job))
+            .and_then(|previous| previous.upgrade())
+        {
+            previous.cancel();
         }
-        let job = Arc::new(P4Job::new());
-        jobs.insert(env.clone(), Arc::downgrade(&job));
         job
     }
 
     fn cancel(&self, env: &P4Env) {
-        let job = self
-            .jobs
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(env)
-            .and_then(Weak::upgrade);
-        if let Some(job) = job {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(job) = jobs.remove(env).and_then(|job| job.upgrade()) {
             job.cancel();
         }
     }
@@ -382,8 +252,13 @@ fn depot_search_jobs() -> &'static P4Jobs {
     JOBS.get_or_init(P4Jobs::default)
 }
 
-pub fn depot_search_job(env: &P4Env) -> Arc<P4Job> {
-    depot_search_jobs().get(env)
+pub fn with_depot_search<T>(env: &P4Env, search: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    // A reserved request is cancelled by ID. Only unreserved callers share
+    // the connection's replaceable search.
+    if activity::current_cancel().is_some() {
+        return search();
+    }
+    depot_search_jobs().begin(env).run(search)
 }
 
 pub fn cancel_depot_search(env: &P4Env) {
@@ -786,16 +661,6 @@ pub(super) fn unified_diff(ignore_whitespace: bool) -> &'static str {
     }
 }
 
-/// `p4 diff` can exit non-zero when the files differ. A diff body is still a result.
-pub fn run_p4_diff(env: &P4Env, args: &[&str]) -> AppResult<String> {
-    let output = run_once(env, args, None)?;
-    finish_diff(
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
-}
-
 /// File previews are bounded independently of normal command and progress output.
 pub fn read_file_prefix(env: &P4Env, spec: &str, limit: usize) -> AppResult<(Vec<u8>, bool)> {
     read_p4_prefix(env, &["print", "-q", spec], limit, None)
@@ -806,12 +671,6 @@ pub(super) fn preview_diff(
     args: &[&str],
     path: &str,
 ) -> AppResult<crate::diff::FileDiff> {
-    if activity::current_cancel().is_some() {
-        return Ok(super::parse::parse_single_diff(
-            &run_p4_diff(env, args)?,
-            path,
-        ));
-    }
     let (mut bytes, truncated) = read_p4_prefix(
         env,
         args,
@@ -873,59 +732,44 @@ fn read_p4_prefix(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-    let mut child = command
-        .spawn()
-        .map_err(|err| trace.failed(p4_start_error(command.get_program(), err)))?;
-    let stderr = child.stderr.take();
-    let errors = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = stderr {
-            let _ = pipe.by_ref().take(65_536).read_to_end(&mut bytes);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-        }
-        bytes
-    });
-    let read = read_prefix(
-        BufReader::new(child.stdout.take().expect("piped stdout")),
-        limit,
-        line_limit,
-    );
-    let truncated = matches!(&read, Ok((_, true)));
-    if truncated || read.is_err() {
-        kill_pid(child.id());
-    }
-    let status = child.wait();
-    let stderr = errors.join().unwrap_or_default();
-    let native_status = status.as_ref().ok().copied();
-    let (bytes, _) = read?;
-    let status = status?;
-    let is_diff = line_limit.is_some();
-    let valid_patch = is_diff && looks_like_diff(&String::from_utf8_lossy(&bytes));
-    let success = status.success() || valid_patch || truncated && !is_diff;
+    let (output, truncated) = collect_output(&mut command, None, Some((limit, line_limit)))
+        .inspect_err(|error| {
+            let status = if error.is_cancelled() {
+                Status::Cancelled
+            } else {
+                Status::Failure
+            };
+            trace.finish(status, CommandOutput::default(), Some(error));
+        })?;
+    let bytes = output.stdout;
+    let status = output.status;
+    let result = if status.success() || truncated && line_limit.is_none() {
+        Ok(())
+    } else if line_limit.is_some() {
+        finish_diff(
+            false,
+            decode_p4_text(&bytes).into_owned(),
+            decode_p4_text(&output.stderr).into_owned(),
+        )
+        .map(drop)
+    } else {
+        finish_parts(
+            false,
+            String::new(),
+            decode_p4_text(&output.stderr).into_owned(),
+        )
+        .map(drop)
+    };
     trace.finish(
-        if success {
-            Status::Success
-        } else {
-            Status::Failure
-        },
+        Status::of(&result),
         CommandOutput {
-            status: native_status,
+            status: Some(status),
             stdout: &bytes,
-            stderr: &stderr,
+            stderr: &output.stderr,
         },
         None,
     );
-    if !success {
-        finish_parts(
-            false,
-            if is_diff {
-                decode_p4_text(&bytes).into_owned()
-            } else {
-                String::new()
-            },
-            decode_p4_text(&stderr).into_owned(),
-        )?;
-    }
+    result?;
     Ok((bytes, truncated))
 }
 
@@ -1033,8 +877,14 @@ fn sign_in_output(
 }
 
 fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::process::Output> {
-    let program = require_p4()?;
-    let mut command = prepared(program, env, args);
+    run_prepared(prepared(require_p4()?, env, args), args, input)
+}
+
+fn run_prepared(
+    mut command: Command,
+    args: &[&str],
+    input: Option<&str>,
+) -> AppResult<std::process::Output> {
     command.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -1046,8 +896,6 @@ fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::p
         return sign_in_output(&mut command, input, Duration::from_secs(30));
     }
     let mut trace = CommandTrace::new(diagnostic_code(args), &command);
-    // Sync estimates, revision lookups and auto-resolve run inside the same
-    // scope as the transfer. They have no input and must stop with it.
     if input.is_none() && activity::current_cancel().is_some() {
         let result = collect_activity_output(&mut command, None);
         trace.output(&result);
@@ -1074,6 +922,7 @@ fn run_once(env: &P4Env, args: &[&str], input: Option<&str>) -> AppResult<std::p
 
 enum ActivityOutput {
     Bytes { stdout: bool, bytes: Vec<u8> },
+    Prefix(Vec<u8>, bool),
     End,
 }
 
@@ -1102,8 +951,16 @@ fn decode_p4_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 
 fn collect_activity_output(
     command: &mut Command,
-    mut on_line: Option<&mut dyn FnMut(&str)>,
+    on_line: Option<&mut dyn FnMut(&str)>,
 ) -> AppResult<std::process::Output> {
+    collect_output(command, on_line, None).map(|(output, _)| output)
+}
+
+fn collect_output(
+    command: &mut Command,
+    mut on_line: Option<&mut dyn FnMut(&str)>,
+    prefix: Option<(usize, Option<usize>)>,
+) -> AppResult<(std::process::Output, bool)> {
     activity::check_cancelled()?;
     let (child, tree) = crate::platform::spawn_probe_command(command)
         .map_err(|err| p4_start_error(command.get_program(), err))?;
@@ -1128,6 +985,13 @@ fn collect_activity_output(
         let lines = on_line.is_some();
         thread::spawn(move || {
             let mut reader = BufReader::new(pipe);
+            if let (true, Some((limit, lines))) = (stdout, prefix) {
+                let result = read_prefix(reader, limit, lines);
+                let _ = sender.send(
+                    result.map(|(bytes, truncated)| ActivityOutput::Prefix(bytes, truncated)),
+                );
+                return;
+            }
             let mut read = || -> std::io::Result<()> {
                 loop {
                     let bytes = if lines {
@@ -1159,6 +1023,7 @@ fn collect_activity_output(
     let mut stderr_excerpt = crate::diagnostics::Capture::default();
     let poll = Duration::from_millis(30);
     let mut streams = 2;
+    let mut truncated = false;
     while streams > 0 {
         activity::check_cancelled()?;
         match receiver.recv_timeout(poll) {
@@ -1177,8 +1042,19 @@ fn collect_activity_output(
                     on_line(line.trim_end_matches(['\r', '\n']));
                 } else if is_stdout {
                     stdout.extend(bytes);
+                } else if prefix.is_some() {
+                    stderr.extend(bytes.into_iter().take(65_536 - stderr.len()));
                 } else {
                     stderr.extend(bytes);
+                }
+            }
+            Ok(Ok(ActivityOutput::Prefix(bytes, omitted))) => {
+                stdout = bytes;
+                truncated = omitted;
+                streams -= 1;
+                if truncated {
+                    process.tree.terminate(process.child.id());
+                    let _ = process.child.kill();
                 }
             }
             Ok(Ok(ActivityOutput::End)) => streams -= 1,
@@ -1203,11 +1079,14 @@ fn collect_activity_output(
         stdout = stdout_excerpt.take();
         stderr = stderr_excerpt.take();
     }
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok((
+        std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        truncated,
+    ))
 }
 
 // Windows CLI runtimes can expand bare wildcards before p4 parses its options.
@@ -1605,7 +1484,6 @@ mod tests {
     use std::path::Path;
     #[cfg(unix)]
     use std::process::Stdio;
-    use std::sync::Arc;
     #[cfg(unix)]
     use std::thread;
     #[cfg(unix)]
@@ -1915,6 +1793,90 @@ mod tests {
     }
 
     #[test]
+    fn slow_read_child() {
+        if std::env::var_os("P4RROT_SLOW_READ").is_some() {
+            std::fs::File::create_new("started").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+    }
+
+    fn interrupt_silent_read(
+        read: impl FnOnce(std::process::Command) -> crate::AppResult<()>,
+        stop: impl FnOnce() + Send,
+    ) {
+        use std::time::{Duration, Instant};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let marker = temporary.path().join("started");
+        let mut command = crate::platform::background_command(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "p4::cli::tests::slow_read_child", "--nocapture"])
+            .current_dir(temporary.path())
+            .env("P4RROT_SLOW_READ", "1");
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !marker.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(marker.exists());
+                stop();
+            });
+            let start = Instant::now();
+            assert!(read(command).unwrap_err().is_cancelled());
+            assert!(start.elapsed() < Duration::from_secs(6));
+        });
+    }
+
+    #[test]
+    fn cancelling_depot_search_interrupts_an_in_flight_status_command() {
+        let env = P4Env {
+            cwd: Default::default(),
+            port: "server".into(),
+            user: "sample".into(),
+            client: "status-search".into(),
+            charset: String::new(),
+        };
+        let id = "reserved-depot-search";
+        interrupt_silent_read(
+            |command| {
+                super::with_depot_search(&env, || {
+                    super::run_prepared(command, &["-ztag", "fstat"], None).map(drop)
+                })
+            },
+            || {
+                crate::activity::with_cancel(Some(id), || {
+                    super::with_depot_search(&env, || {
+                        super::cancel_depot_search(&env);
+                        crate::activity::check_cancelled()
+                    })
+                })
+                .unwrap()
+            },
+        );
+    }
+
+    #[test]
+    fn cancelling_bounded_reads_interrupts_silent_print_and_diff_commands() {
+        use std::process::Stdio;
+        for lines in [None, Some(100)] {
+            let reads = crate::activity::ReadCancellation::default();
+            interrupt_silent_read(
+                |mut command| {
+                    reads.run(|| {
+                        command
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped());
+                        super::collect_output(&mut command, None, Some((4096, lines))).map(drop)
+                    })
+                },
+                || reads.cancel(),
+            );
+        }
+    }
+
+    #[test]
     fn depot_search_replacements_and_cancellation_stay_in_their_workspace() {
         let jobs = P4Jobs::default();
         let first = P4Env {
@@ -1924,25 +1886,14 @@ mod tests {
             client: "dev-pc".into(),
             charset: "utf8".into(),
         };
-        let first_job = jobs.get(&first);
-        let first_generation = first_job.begin();
-
+        let first_job = jobs.begin(&first);
         let mut second = first.clone();
         second.client = "build-pc".into();
-        let second_job = jobs.get(&second);
-        let second_generation = second_job.begin();
-        assert!(!Arc::ptr_eq(&first_job, &second_job));
-        assert_eq!(first_job.current(), first_generation);
-
-        let replacement = jobs.get(&first);
-        assert!(Arc::ptr_eq(&first_job, &replacement));
-        assert_ne!(replacement.begin(), first_generation);
-        assert_eq!(second_job.current(), second_generation);
-
-        jobs.cancel(&first);
-        assert_eq!(second_job.current(), second_generation);
-        jobs.cancel(&second);
-        assert_ne!(second_job.current(), second_generation);
+        let second_job = jobs.begin(&second);
+        let replacement = jobs.begin(&first);
+        assert!(first_job.run(|| Ok(())).unwrap_err().is_cancelled());
+        second_job.run(|| Ok(())).unwrap();
+        replacement.run(|| Ok(())).unwrap();
 
         for index in 0..4 {
             let mut different = first.clone();
@@ -1952,8 +1903,12 @@ mod tests {
                 2 => different.user = "bob".into(),
                 _ => different.charset.clear(),
             }
-            assert!(!Arc::ptr_eq(&first_job, &jobs.get(&different)));
+            jobs.cancel(&different);
+            replacement.run(|| Ok(())).unwrap();
         }
+        jobs.cancel(&first);
+        assert!(replacement.run(|| Ok(())).unwrap_err().is_cancelled());
+        second_job.run(|| Ok(())).unwrap();
     }
 
     #[test]

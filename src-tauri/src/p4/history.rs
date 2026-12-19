@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const TEXT_LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const TEXT_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(

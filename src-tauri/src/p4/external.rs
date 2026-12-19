@@ -9,6 +9,22 @@ pub fn external_file_pair(
     source: &P4FileSource,
     limit: usize,
 ) -> AppResult<FilePair> {
+    if let P4FileSource::ShelfWorkspace {
+        path,
+        change_id,
+        swapped,
+        fingerprint,
+    } = source
+    {
+        return super::shelf_comparison::verified_pair(
+            connection,
+            path,
+            change_id,
+            *swapped,
+            fingerprint,
+            limit,
+        );
+    }
     if let P4FileSource::Stream { request } = source {
         let (before, after) = super::stream_work::stream_change_text(connection, request)?;
         if before.len().max(after.len()) > limit {

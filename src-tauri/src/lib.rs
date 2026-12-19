@@ -1766,8 +1766,14 @@ async fn p4_listing_status(
 async fn p4_search_depot(
     connection: p4::P4Connection,
     query: String,
+    activity_id: Option<String>,
 ) -> AppResult<p4::P4FileSearch> {
-    blocking(move || p4::search_depot(&connection, &query)).await
+    blocking(move || {
+        activity::with_cancel(activity_id.as_deref(), || {
+            p4::search_depot(&connection, &query)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2962,6 +2968,7 @@ pub fn run() {
             p4_describe,
             p4_opened_diff,
             p4::shelves_commands::p4_shelf_diff,
+            p4::shelves_commands::p4_compare_shelf,
             p4_revision_diff,
             p4_filelog,
             p4_path_history,

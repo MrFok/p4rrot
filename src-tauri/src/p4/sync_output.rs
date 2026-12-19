@@ -7,6 +7,8 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct SyncSummary {
     pub failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) interrupted_batch: Option<[usize; 2]>,
     updated: usize,
     added: usize,
     deleted: usize,

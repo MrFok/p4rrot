@@ -202,8 +202,27 @@ pub(super) fn check_shelf_submission(connection: &P4Connection) {
     let reviewed = pending_shelf_detail(connection, &id).unwrap();
     let fingerprint = reviewed.shelf_fingerprint.unwrap();
 
+    let depot = &reviewed.files[0].depot_path;
+    let compare = || super::shelf_comparison::preview(connection, depot, &id).unwrap();
+    let original = compare();
+    assert_eq!(original.action, "add");
+    assert_eq!(original.shelf.as_deref(), Some("first"));
+    let verify = |preview: &super::shelf_comparison::ShelfComparison| {
+        super::shelf_comparison::verified_pair(
+            connection,
+            depot,
+            &id,
+            false,
+            &preview.fingerprint,
+            1024,
+        )
+    };
     std::fs::write(&path, "other").unwrap();
+    assert!(matches!(verify(&original), Err(AppError::StaleReview(_))));
+    let changed = compare();
+    assert_eq!(changed.workspace.as_deref(), Some("other"));
     run(connection, &["shelve", "-f", "-c", &id]).unwrap();
+    assert!(matches!(verify(&changed), Err(AppError::StaleReview(_))));
     std::fs::write(&path, "third").unwrap();
     let files = [reviewed.files[0].depot_path.clone()];
     for whole_change in [false, true] {

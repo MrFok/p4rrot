@@ -2002,40 +2002,67 @@ pub struct P4Location {
 
 /// Map a workspace or depot path to the other side of the client view.
 pub fn locate(connection: &P4Connection, path: &str) -> AppResult<P4Location> {
-    let path = workspace_cli_path(&connection.root, path.trim());
+    let path = workspace_cli_path(&connection.root, path);
+    let env = env_for(connection);
+    locate_in_view(&connection.root, &path, |spec| {
+        run_ok(&env, &["-ztag", "where", &file_spec(spec)], None)
+    })
+}
+
+fn locate_in_view(
+    root: &str,
+    path: &str,
+    mut query: impl FnMut(&str) -> AppResult<String>,
+) -> AppResult<P4Location> {
     let depot_spec = path.starts_with("//");
-    let spec = trim_location_separators(path.trim(), depot_spec);
+    let spec = trim_location_separators(path, depot_spec);
     if spec.is_empty() || spec == "//" {
         return Err(AppError::msg("Choose a file or folder."));
     }
-    let env = env_for(connection);
-    let encoded = file_spec(spec);
-    let stdout = run_ok(&env, &["-ztag", "where", &encoded], None)?;
-    let wanted = normalize_location(spec, depot_spec);
-    let mut fallback = None;
-    for record in parse_ztag(&stdout) {
-        if record.contains_key("unmap") {
-            continue;
-        }
-        let depot = mapped_location(&field(&record, "depotFile"), true);
-        let local = mapped_location(&field(&record, "path"), false);
-        if depot.is_empty() || local.is_empty() {
-            continue;
-        }
-        let location = P4Location { depot, local };
-        let matching_path = if depot_spec {
-            &location.depot
-        } else {
-            &location.local
+    let directory = directory_pattern(spec, depot_spec);
+    let invalid = || AppError::msg("That path is not in this workspace.");
+    let read = |stdout: &str| -> AppResult<(String, String)> {
+        let records = parse_ztag(stdout);
+        let [record] = records.as_slice() else {
+            return Err(invalid());
         };
-        if normalize_location(matching_path, depot_spec) == wanted {
-            return Ok(location);
+        let depot = field(record, "depotFile");
+        let local = field(record, "path");
+        if record.contains_key("unmap")
+            || directory_pattern(&depot, true) != directory
+            || directory_pattern(&local, false) != directory
+            || !valid_depot_path(&depot)
+            || !Path::new(&local).is_absolute()
+            || !path_is_within(Path::new(root), Path::new(&local))
+        {
+            return Err(invalid());
         }
-        if fallback.is_none() {
-            fallback = Some(location);
+        Ok((depot, local))
+    };
+    let (depot, local) = read(&query(spec)?)?;
+    let (source, target) = if depot_spec {
+        (&depot, &local)
+    } else {
+        (&local, &depot)
+    };
+    if normalize_location(source, depot_spec) != normalize_location(spec, depot_spec) {
+        return Err(invalid());
+    }
+    // An overlay may be unique from the depot but ambiguous from the client.
+    if directory {
+        let (reverse_depot, reverse_local) = read(&query(target)?)?;
+        if reverse_depot != depot || local_path_key(&reverse_local) != local_path_key(&local) {
+            return Err(invalid());
         }
     }
-    fallback.ok_or_else(|| AppError::msg("That path is not in this workspace."))
+    Ok(P4Location {
+        depot: mapped_location(&depot, true),
+        local: mapped_location(&local, false),
+    })
+}
+
+fn directory_pattern(value: &str, depot: bool) -> bool {
+    value.ends_with("/...") || (cfg!(windows) && !depot && value.ends_with("\\..."))
 }
 
 fn trim_location_separators(value: &str, depot: bool) -> &str {
@@ -2047,7 +2074,7 @@ fn trim_location_separators(value: &str, depot: bool) -> &str {
 }
 
 fn mapped_location(value: &str, depot: bool) -> String {
-    let value = trim_location_separators(value.trim(), depot);
+    let value = trim_location_separators(value, depot);
     let value = value
         .strip_suffix("/...")
         .or_else(|| {
@@ -3246,6 +3273,46 @@ mod tests {
             normalize_location("/work/client/name\\...", false),
             "/work/client/name\\..."
         );
+    }
+
+    #[test]
+    fn directory_location_requires_one_matching_round_trip() {
+        let root = if cfg!(windows) { "C:/work" } else { "/work" };
+        let local = format!("{root}/src @ home/...");
+        let depot = "//Assets/Main/Sources/...";
+        let row = format!("... depotFile {depot}\n... path {local}\n");
+        for (source, target) in [(local.as_str(), depot), (depot, local.as_str())] {
+            let mut queries = Vec::new();
+            let result = locate_in_view(root, source, |spec| {
+                queries.push(spec.to_owned());
+                Ok(row.clone())
+            })
+            .unwrap();
+            assert_eq!(queries, [source, target]);
+            assert_eq!(result.local, format!("{root}/src @ home"));
+            assert_eq!(result.depot, "//Assets/Main/Sources");
+        }
+    }
+
+    #[test]
+    fn directory_location_rejects_ambiguous_excluded_and_unrelated_paths() {
+        let root = if cfg!(windows) { "C:/work" } else { "/work" };
+        let depot = "//Assets/Main/...";
+        let row = format!("... depotFile {depot}\n... path {root}/src/...\n");
+        for invalid in [
+            format!("... unmap\n{row}"),
+            format!("{row}{row}"),
+            row.replace("/Main/", "/main/"),
+            row.replace("/work/", "/work-other/"),
+            row.replace("/src/...", "/src/one.txt"),
+            String::new(),
+        ] {
+            assert!(locate_in_view(root, depot, |_| Ok(invalid.clone())).is_err());
+            assert!(locate_in_view(root, depot, |spec| {
+                Ok(if spec == depot { &row } else { &invalid }.clone())
+            })
+            .is_err());
+        }
     }
 
     #[test]

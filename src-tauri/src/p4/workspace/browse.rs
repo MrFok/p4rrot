@@ -4,6 +4,7 @@ use super::{
     workspace_file_spec, P4Changelist, P4Connection, P4DirEntry, P4EntryStatus, P4File,
     P4FileSearch, P4StatusFlags,
 };
+use crate::activity;
 use crate::error::{AppError, AppResult};
 use crate::git::strip_verbatim_prefix;
 use crate::p4::cli::{self, P4Env};
@@ -236,9 +237,15 @@ pub fn cancel_depot_search(connection: &P4Connection) {
 
 pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileSearch> {
     let env = env_for(connection);
-    let job = cli::depot_search_job(&env);
-    let generation = job.begin();
-    let plan = depot_search_plan(connection, &env, query)?;
+    cli::with_depot_search(&env, || {
+        let plan = depot_search_plan(connection, &env, query)?;
+        let search = search_depot_roots(&env, plan);
+        activity::check_cancelled()?;
+        search
+    })
+}
+
+fn search_depot_roots(env: &P4Env, plan: DepotSearchPlan) -> AppResult<P4FileSearch> {
     if plan.roots.is_empty() {
         return Ok(P4FileSearch {
             hits: Vec::new(),
@@ -247,8 +254,7 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
         });
     }
     // `//.../*name*` walks every depot, including engine depots that are not in
-    // this stream. Scan the stream (or an explicit //depot prefix) instead, and
-    // kill the previous scan when the query changes.
+    // this stream. Scan the stream or an explicit //depot prefix instead.
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
     let mut truncated = false;
@@ -259,14 +265,8 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
         }
         let remaining = DEPOT_SEARCH_LIMIT - hits.len();
         let spec = format!("{root}/.../*{}*", plan.needle);
-        let Some(records) = tracked_depot_files(&job, &env, &spec, remaining, generation)? else {
-            return Ok(P4FileSearch {
-                hits: Vec::new(),
-                truncated: false,
-                scope: String::new(),
-            });
-        };
-        for record in records {
+        activity::check_cancelled()?;
+        for record in tracked_depot_files(env, &spec, remaining)? {
             let file = field(&record, "depotFile");
             if !valid_depot_path(&file) || !seen.insert(file.clone()) {
                 continue;
@@ -281,13 +281,8 @@ pub fn search_depot(connection: &P4Connection, query: &str) -> AppResult<P4FileS
     let paths: Vec<_> = hits.iter().map(|hit| hit.path.clone()).collect();
     let mut statuses = Vec::new();
     for chunk in cli::file_batches(&paths) {
-        if job.current() != generation {
-            return Err(AppError::cancelled());
-        }
-        statuses.extend(statuses_from(&env, chunk, true));
-    }
-    if job.current() != generation {
-        return Err(AppError::cancelled());
+        activity::check_cancelled()?;
+        statuses.extend(statuses_from(env, chunk, true));
     }
     apply_depot_status(&mut hits, statuses);
     Ok(P4FileSearch {
@@ -426,23 +421,14 @@ fn plain_depot_name(name: &str) -> bool {
             .any(|ch| matches!(ch, ' ' | '\\' | '/' | '?' | '#' | '@' | '*' | '\n' | '\r'))
 }
 
-fn tracked_depot_files(
-    job: &cli::P4Job,
-    env: &P4Env,
-    spec: &str,
-    limit: usize,
-    generation: u64,
-) -> AppResult<Option<Vec<ZtagRecord>>> {
+fn tracked_depot_files(env: &P4Env, spec: &str, limit: usize) -> AppResult<Vec<ZtagRecord>> {
     let limit = limit.to_string();
-    match job.run(env, &["-ztag", "files", "-m", &limit, spec], generation) {
-        Ok(None) => Ok(None),
-        Ok(Some(stdout)) => Ok(Some(parse_ztag(&stdout))),
+    match run_ok(env, &["-ztag", "files", "-m", &limit, spec], None) {
+        Ok(stdout) => Ok(parse_ztag(&stdout)),
         Err(error) => {
             let message = error.to_string().to_lowercase();
             if message.contains("no such file") || message.contains("no file(s)") {
-                Ok(Some(Vec::new()))
-            } else if job.current() != generation {
-                Ok(None)
+                Ok(Vec::new())
             } else {
                 Err(error)
             }

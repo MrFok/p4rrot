@@ -45,6 +45,15 @@ pub(crate) async fn p4_shelf_diff(
 }
 
 #[tauri::command]
+pub(crate) async fn p4_compare_shelf(
+    connection: p4::P4Connection,
+    depot_path: String,
+    change_id: String,
+) -> AppResult<super::shelf_comparison::ShelfComparison> {
+    blocking(move || super::shelf_comparison::preview(&connection, &depot_path, &change_id)).await
+}
+
+#[tauri::command]
 pub(crate) async fn p4_shelve(
     connection: p4::P4Connection,
     change_id: String,

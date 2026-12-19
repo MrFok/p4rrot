@@ -1,4 +1,7 @@
-use crate::{blocking, desktop_command_enabled, diff::FileDiff, p4, prefs::LanguagePreference};
+use crate::{
+    activity::ReadCancellation, blocking, desktop_command_enabled, diff::FileDiff, p4,
+    prefs::LanguagePreference,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{
@@ -72,6 +75,7 @@ struct Request {
     source: Source,
     target: Target,
     display: DisplayOptions,
+    reads: ReadCancellation,
 }
 
 #[derive(Default)]
@@ -79,8 +83,9 @@ pub struct FileWindows(Mutex<HashMap<String, Arc<Request>>>);
 
 impl FileWindows {
     pub fn remove(&self, label: &str) {
-        if let Ok(mut windows) = self.0.lock() {
-            windows.remove(label);
+        let mut windows = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(request) = windows.remove(label) {
+            request.reads.cancel();
         }
     }
 }
@@ -164,6 +169,7 @@ impl Request {
             source,
             target,
             display,
+            reads: ReadCancellation::default(),
         })
     }
 
@@ -175,7 +181,10 @@ impl Request {
                     diff: p4::P4OpenedDiff::File(snapshot.diff.clone()),
                 },
             ),
-            Source::Perforce(connection) => (&connection.client, self.read_source(connection)?),
+            Source::Perforce(connection) => (
+                &connection.client,
+                self.reads.run(|| self.read_source(connection))?,
+            ),
         };
         Ok(Document {
             client: client.clone(),
@@ -221,6 +230,54 @@ pub async fn read_file_window(
         .cloned()
         .ok_or(error)?;
     blocking(move || request.read()).await.map_err(|_| error)
+}
+
+#[test]
+fn removing_one_window_cancels_its_running_and_queued_reads_only() {
+    use crate::activity;
+    use serde_json::{from_value, json};
+
+    let windows = FileWindows::default();
+    let connection: p4::P4Connection = from_value(json!({
+        "root": "/work", "port": "server", "user": "sample", "client": "fixture",
+        "charset": "", "stream": null, "server": ""
+    }))
+    .unwrap();
+    let display: DisplayOptions = from_value(json!({
+        "language": "en", "codeFontFamily": "", "codeFontSize": 13,
+        "diffSplit": true, "diffIgnoreWhitespace": false
+    }))
+    .unwrap();
+    let open = |label: &str| {
+        let target = Target::History {
+            path: "//depot/...".into(),
+        };
+        let request = Arc::new(
+            Request::new(target, display.clone(), Some(connection.clone()), None).unwrap(),
+        );
+        windows
+            .0
+            .lock()
+            .unwrap()
+            .insert(label.into(), request.clone());
+        request
+    };
+    let first = open("file-view-first");
+    let second = open("file-view-second");
+    activity::with_cancel(Some("independent-operation"), || {
+        let running = first.reads.run(|| {
+            second.reads.run(|| {
+                windows.remove("file-view-first");
+                activity::check_cancelled()
+            })?;
+            activity::check_cancelled()
+        });
+        assert!(running.unwrap_err().is_cancelled());
+        assert!(matches!(first.read(), Err(crate::AppError::Cancelled)));
+        assert!(matches!(second.read(), Err(crate::AppError::Message(_))));
+        activity::check_cancelled()
+    })
+    .unwrap();
 }
 
 #[test]

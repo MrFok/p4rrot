@@ -153,12 +153,18 @@ fn manifest_matches_exact_paths_and_parents() {
 #[test]
 fn unicode_substrings_match_across_word_and_directory_boundaries() {
     let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("ΦΩΣ").join("模型");
+    let directory = root.path().join("ΦΩΣ").join("\u{6a21}\u{578b}");
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("ΚΟΣΜΟΣ-İ.bin");
     fs::write(&path, []).unwrap();
 
-    for query in ["ΚΟΣ", "κοσμοσ", "κοσμος", "i\u{307}.bin", r"ωσ\模型/κοσ"] {
+    for query in [
+        "ΚΟΣ",
+        "κοσμοσ",
+        "κοσμος",
+        "i\u{307}.bin",
+        "ωσ\\\u{6a21}\u{578b}/κοσ",
+    ] {
         let (hits, more) = Walker::new(root.path().into(), query)
             .page(&false.into())
             .unwrap();

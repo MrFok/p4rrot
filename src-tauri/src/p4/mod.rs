@@ -24,6 +24,7 @@ pub(crate) mod presubmit;
 mod review;
 mod scan_review;
 pub use scan_review::FileApproval;
+mod shelf_comparison;
 mod shelves;
 pub(crate) mod shelves_commands;
 mod specs;
@@ -100,6 +101,13 @@ fn isolated_perforce_workspace() {
         panic!("test workspace requires login");
     };
     assert_eq!(connection.client, "test-client");
+    let folder = std::path::Path::new(&root).join("Project Files").join("ui");
+    let spec = folder.join("...");
+    for source in [spec.to_str().unwrap(), "//depot/Project Files/ui/..."] {
+        let mapped = workspace::locate(&connection, source).unwrap();
+        assert_eq!(mapped.depot, "//depot/Project Files/ui");
+        assert_eq!(std::path::Path::new(&mapped.local), folder);
+    }
     let change = pending
         .iter()
         .find(|c| c.description.contains("CR-482"))
@@ -537,6 +545,41 @@ fn check_team_shelves(connection: &P4Connection) {
     )
     .unwrap();
     assert_eq!(preview["baseRevision"], 1);
+
+    let path = &detail.files[0].depot_path;
+    let comparison =
+        serde_json::to_value(shelf_comparison::preview(connection, path, &remote).unwrap())
+            .unwrap();
+    let text = |value: &serde_json::Value| value.as_str().unwrap().replace("\r\n", "\n");
+    assert_eq!(text(&comparison["shelf"]), "original\npeer edit\n");
+    assert_eq!(text(&comparison["workspace"]), "original\n");
+    for swapped in [false, true] {
+        let source = serde_json::from_value(serde_json::json!({
+            "kind": "shelfWorkspace", "path": path, "changeId": remote,
+            "swapped": swapped, "fingerprint": comparison["fingerprint"],
+        }))
+        .unwrap();
+        let pair = external_file_pair(connection, &source, 1024).unwrap();
+        let (left, right) = if swapped {
+            ("workspace", "shelf")
+        } else {
+            ("shelf", "workspace")
+        };
+        assert_eq!(
+            pair.before.unwrap(),
+            comparison[left].as_str().unwrap().as_bytes()
+        );
+        assert_eq!(
+            pair.after.unwrap(),
+            comparison[right].as_str().unwrap().as_bytes()
+        );
+    }
+    let local = std::path::Path::new(&connection.root).join("art/notes.txt");
+    assert_eq!(
+        std::fs::read(local).unwrap(),
+        comparison["workspace"].as_str().unwrap().as_bytes()
+    );
+    assert!(shelf_comparison::preview(connection, "//depot/hello.txt", &remote).is_err());
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! Cancellation shared by native commands that report progress to a UI activity.
+//! Cancellation shared by UI activities and native read owners.
 
 use std::cell::RefCell;
 use std::collections::{hash_map::Entry, HashMap};
@@ -58,21 +58,49 @@ impl Drop for Reservation {
     }
 }
 
-struct Scope {
-    id: String,
-    previous: Option<ActiveCancellation>,
-}
+struct Scope(String);
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        CURRENT.with(|current| current.replace(self.previous.take()));
         let mut tokens = tokens().lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(slot) = tokens.get_mut(&self.id) {
+        if let Some(slot) = tokens.get_mut(&self.0) {
             slot.running = false;
             if !slot.reserved {
-                tokens.remove(&self.id);
+                tokens.remove(&self.0);
             }
         }
+    }
+}
+
+struct Current(Option<ActiveCancellation>);
+
+impl Drop for Current {
+    fn drop(&mut self) {
+        CURRENT.with(|current| current.replace(self.0.take()));
+    }
+}
+
+fn with_token<T>(token: ActiveCancellation, run: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    let _current = Current(CURRENT.with(|current| current.replace(Some(token))));
+    check_cancelled()?;
+    run()
+}
+
+/// Native owners can stop queued and concurrent reads without a webview activity ID.
+#[derive(Default)]
+pub(crate) struct ReadCancellation(Arc<AtomicBool>);
+
+impl ReadCancellation {
+    pub(crate) fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn run<T>(&self, read: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+        with_token((String::new(), self.0.clone()), || {
+            let result = read();
+            check_cancelled()?;
+            result
+        })
     }
 }
 
@@ -93,13 +121,8 @@ pub(crate) fn with_cancel<T>(id: Option<&str>, run: impl FnOnce() -> AppResult<T
         slot.running = true;
         slot.flag.clone()
     };
-    let previous = CURRENT.with(|current| current.replace(Some((id.to_string(), token))));
-    let _scope = Scope {
-        id: id.to_string(),
-        previous,
-    };
-    check_cancelled()?;
-    run()
+    let _scope = Scope(id.to_string());
+    with_token((id.to_string(), token), run)
 }
 
 pub(crate) fn cancel_activity(id: &str) -> bool {
