@@ -41,8 +41,9 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
-  invalidateJobs(connection, true);
+  invalidateJobs(connection, "server");
   host.remove();
   localStorage.clear();
 });
@@ -402,4 +403,20 @@ it("allows explicit whole-change selection when a stream appears after a partial
   expect(submit).toHaveBeenCalledWith("Fixture", expect.anything(), expect.objectContaining({
     selectedPaths: ["//depot/one", "//depot/two"], expectedStream: "//project/dev",
   }));
+});
+
+it("keeps a mirrored issue title visible while refreshing, then replaces it with the new title", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  await open();
+  await act(async () => root.render(null));
+  vi.setSystemTime(Date.now() + 31_000);
+  const finish = pendingSearch();
+  await open();
+  expect(button("View job issue-11").nextElementSibling?.textContent).toBe("Previous issue");
+  expect(api.searchJobs).toHaveBeenCalledTimes(2);
+  await act(async () => finish({ jobs: [{ id: "issue-11", description: "Updated title", status: "open" }], more: false }));
+  expect(button("View job issue-11").nextElementSibling?.textContent).toBe("Updated title");
+  await act(async () => invalidateJobs(connection, "account", "access"));
+  expect(document.body.textContent).not.toContain("Updated title");
+  expect(api.searchJobs).toHaveBeenCalledTimes(2);
 });

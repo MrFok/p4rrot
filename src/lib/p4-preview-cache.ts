@@ -1,6 +1,6 @@
 import type { FileDiff, ImagePair } from "@/types/diff";
 import type { P4File, P4BlameLine, P4Connection, P4FileSource } from "@/types/p4";
-import { createP4ReadCache } from "./p4-read-cache";
+import { createP4ReadCache, type ReadScope } from "./p4-read-cache";
 
 const previewLifetime = 120_000;
 const diffs = createP4ReadCache<FileDiff>(16, previewLifetime, diff =>
@@ -33,10 +33,10 @@ export function readAnnotations(connection: P4Connection, path: string, revision
   return fixedRevision({ kind: "revision", path, revision }) ? annotations.read(connection, [path, revision], load) : load();
 }
 
-export function invalidatePreviews(connection: P4Connection) {
-  diffs.invalidate(connection);
-  images.invalidate(connection);
-  annotations.invalidate(connection);
+export function invalidatePreviews(connection: P4Connection, scope: ReadScope = "workspace") {
+  diffs.invalidate(connection, scope);
+  images.invalidate(connection, scope);
+  annotations.invalidate(connection, scope);
 }
 
 let warming = 0;

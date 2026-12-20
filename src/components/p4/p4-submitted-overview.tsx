@@ -3,23 +3,32 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/i18n";
 import { changeSummary, p4Api } from "@/lib/p4";
 import type { P4Changelist, P4Connection, P4JobPage } from "@/types/p4";
+import { submittedJobs } from "@/lib/p4-job-cache";
+import { useJobRefresh } from "./use-job-refresh";
 import { ChangeMetadata } from "./p4-change-files";
 import { JobKey, JobPanel } from "./p4-job-detail";
 
 function SubmittedJobs({ connection, id }: { connection: P4Connection; id: string }) {
+  const { version, blocked } = useJobRefresh(connection);
+  return <JobList key={version} connection={connection} id={id} blocked={blocked} />;
+}
+
+function JobList({ connection, id, blocked }: { connection: P4Connection; id: string; blocked: boolean }) {
   const { t } = useTranslation();
-  const [page, setPage] = useState<P4JobPage | "failed">();
+  const [page, setPage] = useState<P4JobPage | "failed" | undefined>(() =>
+    blocked ? "failed" : submittedJobs.peek(connection, id));
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<{ id: string; trigger: HTMLButtonElement } | null>(null);
   const panelId = useId();
   useEffect(() => {
+    if (blocked && !attempt) return;
     let active = true;
     p4Api.submittedJobs(connection, id).then(
       result => { if (active) setPage(result); },
       () => { if (active) setPage("failed"); },
     );
     return () => { active = false; };
-  }, [connection, id, attempt]);
+  }, [connection, id, attempt, blocked]);
 
   if (!page) return <p role="status" className="text-muted-foreground">{t("p4.jobs.loading")}</p>;
   if (page === "failed") return (
@@ -43,7 +52,7 @@ function SubmittedJobs({ connection, id }: { connection: P4Connection; id: strin
         </div>
       ))}
       {page.more && <p className="text-muted-foreground">{t("p4.submittedOverview.moreJobs", { count: page.jobs.length })}</p>}
-      {selected && <div id={panelId}>
+      {selected && page.jobs.some(job => job.id === selected.id) && <div id={panelId}>
         <JobPanel key={selected.id} connection={connection} id={selected.id} close={() => {
           setSelected(null);
           selected.trigger.focus();
@@ -69,7 +78,7 @@ export function SubmittedOverview({ change, connection }: {
         {change.client && <p className="mt-1 text-muted-foreground">{t("p4.workspace")}: {change.client}</p>}
       </div>
       {body.length > 0 && <p className="select-text whitespace-pre-wrap leading-5">{body.join("\n").trimStart()}</p>}
-      {connection && <SubmittedJobs connection={connection} id={change.id} />}
+      {connection && <SubmittedJobs key={JSON.stringify([connection, change.id])} connection={connection} id={change.id} />}
     </section>
   );
 }

@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/tooltip";
 import { JobKey, JobPanel } from "./p4-job-detail";
 import { changeSummary, p4Api } from "@/lib/p4";
-import { readJobTitles } from "@/lib/p4-job-cache";
+import { useJobRefresh } from "./use-job-refresh";
+import { readJobTitles, titles as cachedTitles } from "@/lib/p4-job-cache";
 import type { P4ChangeJobs, P4Connection, P4JobPage } from "@/types/p4";
 
 export type JobDraft = P4ChangeJobs & {
@@ -88,29 +89,44 @@ type ChangeJobsProps = {
 };
 
 export function ChangeJobs(props: ChangeJobsProps) {
-  return <JobFields key={JSON.stringify([props.connection, props.draft.fingerprint])} {...props} />;
+  return <JobSession key={JSON.stringify([props.connection, props.draft.fingerprint])} {...props} />;
+}
+
+function JobSession(props: ChangeJobsProps) {
+  const refresh = useJobRefresh(props.connection);
+  return <JobFields key={String(refresh.blocked)} refresh={refresh} {...props} />;
 }
 
 const jobRowPitch = 28;
 const summaryBatchSize = 3;
 
-function useJobTitles(connection: P4Connection, links: JobDraft["links"]) {
+function titleSnapshot(source: { connection: P4Connection; ids: string[] }) {
+  const titles = new Map<string, string>();
+  for (const id of source.ids) {
+    const description = cachedTitles.peek(source.connection, id);
+    if (description) titles.set(id, changeSummary(description));
+  }
+  return titles;
+}
+
+function useJobTitles(connection: P4Connection, links: JobDraft["links"], refresh: ReturnType<typeof useJobRefresh>) {
   const { viewportRef, start, end } = useWindowedRows(links.length, jobRowPitch, 1, 128);
   const source = useMemo(() => ({
-    connection,
+    connection, refresh,
     ids: [...new Set(links.slice(start, end).map(link => link.id))]
       .filter(id => /^[\p{L}\p{N}_.-]+$/u.test(id) && new TextEncoder().encode(id).length <= 256),
-  }), [connection, links, start, end]);
-  const [titles, setTitles] = useState(() => new Map<string, string>());
+  }), [connection, links, start, end, refresh]);
+  const [loaded, setLoaded] = useState<{ source: typeof source; titles: Map<string, string> }>();
+  const titles = loaded?.source === source ? loaded.titles : titleSnapshot(source);
   useEffect(() => {
+    if (source.refresh.blocked) return;
     let active = true;
     async function load() {
       for (let i = 0; active && i < source.ids.length; i += summaryBatchSize) {
         const batch = source.ids.slice(i, i + summaryBatchSize);
-        const results = await readJobTitles(source.connection, batch, query => p4Api.searchJobs(source.connection, query));
+        await readJobTitles(source.connection, batch, query => p4Api.searchJobs(source.connection, query));
         if (!active) return;
-        const found = results.map(([id, description]) => [id, changeSummary(description)] as const);
-        if (found.length) setTitles(current => new Map([...found, ...current]));
+        setLoaded({ source, titles: titleSnapshot(source) });
       }
     }
     void load();
@@ -118,12 +134,12 @@ function useJobTitles(connection: P4Connection, links: JobDraft["links"]) {
   }, [source]);
 
   function remember(job: P4JobPage["jobs"][number]) {
-    setTitles(current => new Map(current).set(job.id, changeSummary(job.description)));
+    cachedTitles.remember(connection, job.id, job.description);
   }
   return { titles, remember, viewportRef };
 }
 
-function JobFields({ connection, draft, onChange, disabled }: ChangeJobsProps) {
+function JobFields({ connection, draft, onChange, disabled, refresh }: ChangeJobsProps & { refresh: ReturnType<typeof useJobRefresh> }) {
   const { t } = useTranslation();
   const defaultId = useId();
   const statusId = useId();
@@ -142,7 +158,7 @@ function JobFields({ connection, draft, onChange, disabled }: ChangeJobsProps) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const { links, statuses, preference, defaultStatus } = draft;
-  const { titles, remember, viewportRef } = useJobTitles(connection, links);
+  const { titles, remember, viewportRef } = useJobTitles(connection, links, refresh);
   const selected = new Set(links.map(link => link.id));
   const options = statuses.map(value => ({ value, label: value === "same" ? t("p4.jobs.same") : value }));
   const mixed = links.some(link => link.status !== links[0].status);

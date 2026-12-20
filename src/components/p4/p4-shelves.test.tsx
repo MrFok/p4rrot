@@ -11,6 +11,7 @@ import { PendingRestoreShelfDialog, RestoreShelfDialog } from "./p4-restore-shel
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLanguagePreference } from "@/i18n";
 import { onShowTree } from "@/lib/p4-navigation";
+import { invalidateJobs, submittedJobs } from "@/lib/p4-job-cache";
 import { p4Api } from "@/lib/p4";
 import type { P4Changelist } from "@/types/p4";
 
@@ -564,4 +565,28 @@ it("shows only the off-page submitted jump result even with a matching local des
   expect(container.textContent).toContain("Off-page result");
   expect(container.textContent).not.toContain("Unrelated 42");
   expect(container.textContent).toContain("app.ts");
+});
+
+it("shows a cached job during revalidation and keeps files usable after access is lost", async () => {
+  const owner = { ...connection, server: "primary", charset: "" };
+  const page = { jobs: [{ id: "ISSUE-12", description: "Previous title", status: "open" }], more: false };
+  let finish!: (result: typeof page) => void;
+  vi.mocked(p4Api.submittedJobs).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const previous = connection;
+  connection = owner;
+  try {
+    submittedJobs.remember(owner, shelf.id, page);
+    await act(async () => root.render(<TooltipProvider><P4Submitted /></TooltipProvider>));
+    expect(container.textContent).toContain("Previous title");
+    await act(async () => invalidateJobs(owner, "account", "access"));
+    expect(container.textContent).not.toContain("Previous title");
+    await act(async () => finish(page));
+    expect(container.textContent).not.toContain("Previous title");
+    expect(p4Api.submittedJobs).toHaveBeenCalledTimes(1);
+    calls.revisionDiff.mockResolvedValue(null);
+    await click("theme.ts#1");
+    expect(calls.revisionDiff).toHaveBeenCalledExactlyOnceWith("//depot/theme.ts", "1");
+  } finally {
+    connection = previous;
+  }
 });

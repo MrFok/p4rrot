@@ -24,11 +24,10 @@ import { notificationScope, notifySync } from "@/lib/sync-notifications";
 import { abortableScan, offlineEditPending, watchOfflineEdits } from "@/lib/p4-workspace-scan";
 import type { P4IntegrationInitial, P4IntegrationRequest, P4IntegrationPreview } from "@/types/p4-integration";
 import { errorMessage, isCancelled } from "@/lib/git";
-import { depotBase, formatSyncCounts, P4_LOGIN, p4Api } from "@/lib/p4";
+import { depotBase, formatSyncCounts, invalidateReads, P4_LOGIN, p4Api } from "@/lib/p4";
 import { notifyP4Error, p4ErrorNotice, p4SyncNotice } from "@/lib/p4-output-notice";
 import { interruptedSync, rejectedPaths, runWriteSteps, submitTargets, withOpenedLocations, type WriteResult, type WriteStep } from "./p4-write-results";
 import { sameRepoPath } from "@/lib/format";
-import { invalidatePreviews } from "@/lib/p4-preview-cache";
 import { useWorkspacePick } from "@/state/workspace-context";
 import { repoTabId, type RepoTab } from "@/state/session";
 import { defaultChange, fileKey, finishPendingShelf, mergeOpenedFiles, pendingChangeDescription, refreshPendingSession, savePendingDescription, sameP4Connection, showP4OperationResult, shownFile, updateP4Session, usableP4Session, type PendingShelf, type P4ResolveRequest, type P4Session, type P4View } from "@/state/p4-session";
@@ -370,7 +369,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
   const reconnect = useCallback(() => {
     if (sessionRef.current) {
-      invalidatePreviews(sessionRef.current.connection);
+      invalidateReads(sessionRef.current.connection, "access");
     }
     reconnectTabs.current.add(activeTabRef.current.id);
     sessionRef.current = null;
@@ -388,7 +387,7 @@ export function P4Provider({ children }: { children: ReactNode }) {
     const current = cache.current.get(workspaceId);
     enterOffline(workspaceRoot, current?.connection);
     if (current) {
-      invalidatePreviews(current.connection);
+      invalidateReads(current.connection, "access");
       const view = current.view === "shelves" ? "pending" : current.view;
       setOfflineViews(previous => ({ ...previous, [workspaceId]: view }));
     }
@@ -412,8 +411,11 @@ export function P4Provider({ children }: { children: ReactNode }) {
     for (const tabId of reviewAfterOpen.current) {
       if (!open.has(tabId)) reviewAfterOpen.current.delete(tabId);
     }
-    for (const tabId of cache.current.keys()) {
-      if (!open.has(tabId)) cache.current.delete(tabId);
+    for (const [tabId, closed] of cache.current) {
+      if (!open.has(tabId)) {
+        invalidateReads(closed.connection, "access");
+        cache.current.delete(tabId);
+      }
     }
     for (const tabId of reconnectTabs.current) {
       if (!open.has(tabId)) reconnectTabs.current.delete(tabId);

@@ -72,9 +72,9 @@ export const cancelReview = (runId: string) => invoke<void>("p4_presubmit_cancel
 
 export { isP4Missing, subscribeP4Availability } from "./executable-availability";
 
-function invalidateReads(connection: P4Connection) {
-  invalidatePreviews(connection);
-  invalidateJobs(connection);
+export function invalidateReads(connection: P4Connection, reason: "refresh" | "access" = "refresh", scope: "workspace" | "account" = "workspace") {
+  invalidatePreviews(connection, scope);
+  invalidateJobs(connection, scope, reason);
 }
 
 function call<T>(command: string, args?: Record<string, unknown> & { connection?: P4Connection }): Promise<T> {
@@ -82,18 +82,18 @@ function call<T>(command: string, args?: Record<string, unknown> & { connection?
     if (command === "p4_open") reportP4Availability(true);
     return result;
   }).catch(error => {
-    if (args?.connection && errorCode(error) === "p4LoginRequired") invalidateReads(args.connection);
+    if (args?.connection && errorCode(error) === "p4LoginRequired") invalidateReads(args.connection, "access", "account");
     return reportP4Error(error);
   });
 }
 
 async function updateChangelist<T>(command: string, args: Record<string, unknown> & { connection: P4Connection }) {
-  invalidateJobs(args.connection, true);
+  invalidateJobs(args.connection, "server");
   try {
     return await call<T>(command, args);
   } finally {
     // A failed submit can still have saved the changelist and its fixes.
-    invalidateJobs(args.connection, true);
+    invalidateJobs(args.connection, "server");
   }
 }
 
@@ -315,8 +315,14 @@ export const p4Api = {
   fileAction: (connection: P4Connection, action: "edit" | "add" | "delete" | "lock" | "unlock", paths: string[], changeId?: string) =>
     call<void>("p4_file_action", { connection, action, paths, changeId: changeId ?? null }),
   login: (connection: P4Connection, password: string, code = "") => {
-    invalidateReads(connection);
-    return call<"ready" | "codeRequired">("p4_login", { connection, password, code }).finally(() => invalidateReads(connection));
+    invalidateReads(connection, "access", "account");
+    return call<"ready" | "codeRequired">("p4_login", { connection, password, code }).then(result => {
+      invalidateReads(connection, result === "ready" ? "refresh" : "access", "account");
+      return result;
+    }, error => {
+      invalidateReads(connection, "access", "account");
+      throw error;
+    });
   },
   offlineList: (root: string, relative: string) => call<P4DirEntry[]>("p4_offline_list", { root, relative }),
   offlineEdit: (root: string, relative: string) => call<void>("p4_offline_edit", { root, relative }),

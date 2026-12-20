@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { FileDiff } from "@/types/diff";
 import type { P4Connection, P4FileSource, P4JobPage } from "@/types/p4";
 import { p4Api } from "./p4";
-import { invalidateJobs, readJobTitles } from "./p4-job-cache";
+import { invalidateJobs, readJobTitles, submittedJobs, titles, watchJobs } from "./p4-job-cache";
 import { invalidatePreviews } from "./p4-preview-cache";
 import { createP4ReadCache } from "./p4-read-cache";
 
@@ -22,7 +22,7 @@ const empty: P4JobPage = { jobs: [], more: false };
 
 afterEach(() => {
   invalidatePreviews(connection);
-  invalidateJobs(connection, true);
+  invalidateJobs(connection, "server");
   command.mockReset();
   vi.useRealTimers();
 });
@@ -214,5 +214,73 @@ it("bounds speculative reads while scrolling and reuses warm revisions", async (
   for (const file of files.slice(1, 3)) {
     expect((await read(file.depotPath, file.rev)).path).toBe(file.depotPath);
   }
+  expect(command).toHaveBeenCalledTimes(2);
+});
+
+it("coalesces refreshes without extending the display deadline or reusing oversized pages", async () => {
+  vi.useFakeTimers();
+  let finish!: (page: P4JobPage) => void;
+  const pending = new Promise<P4JobPage>(resolve => { finish = resolve; });
+  command.mockResolvedValueOnce(jobs).mockReturnValueOnce(pending);
+  const read = () => p4Api.submittedJobs(connection, "71");
+  await read();
+  vi.advanceTimersByTime(30_001);
+  const refresh = read();
+  expect(read()).toBe(refresh);
+  expect(command).toHaveBeenCalledTimes(2);
+  expect(submittedJobs.peek(connection, "71")).toEqual(jobs);
+  expect(submittedJobs.peek({ ...connection, user: "other" }, "71")).toBeUndefined();
+  vi.advanceTimersByTime(90_000);
+  expect(submittedJobs.peek(connection, "71")).toBeUndefined();
+  finish({ jobs: Array(51).fill(jobs.jobs[0]), more: true });
+  await refresh;
+  expect(submittedJobs.peek(connection, "71")).toBeUndefined();
+  command.mockResolvedValueOnce(empty);
+  expect(await read()).toEqual(empty);
+});
+
+it("clears a lost login across clients and ignores late title replies without flushing other accounts", async () => {
+  const otherClient = { ...connection, client: "second" };
+  const otherUser = { ...connection, user: "other" };
+  const expired = { code: "p4LoginRequired", message: "Expired" };
+  command.mockResolvedValueOnce(jobs).mockResolvedValueOnce(jobs).mockRejectedValueOnce(expired);
+  await p4Api.submittedJobs(otherClient, "42");
+  await p4Api.submittedJobs(otherUser, "42");
+  let finish!: (page: P4JobPage) => void;
+  const pending = new Promise<P4JobPage>(resolve => { finish = resolve; });
+  const old = readJobTitles(otherClient, ["job1"], () => pending);
+  await expect(p4Api.submittedJobs(connection, "42")).rejects.toMatchObject(expired);
+  finish(jobs);
+  await old;
+  expect(titles.peek(otherClient, "job1")).toBeUndefined();
+  expect(submittedJobs.peek(otherClient, "42")).toBeUndefined();
+  expect(submittedJobs.peek(otherUser, "42")).toEqual(jobs);
+});
+
+it("resumes mounted summaries only after a successful challenge, including other clients of the same account", async () => {
+  const client = { ...connection, client: "second" };
+  const notify = vi.fn();
+  const stop = watchJobs(client, notify);
+  try {
+    command.mockResolvedValueOnce("codeRequired").mockRejectedValueOnce(new Error("denied")).mockResolvedValueOnce("ready");
+    submittedJobs.remember(client, "42", jobs);
+    expect(await p4Api.login(connection, "")).toBe("codeRequired");
+    expect(submittedJobs.peek(client, "42")).toBeUndefined();
+    await expect(p4Api.login(connection, "", "invalid")).rejects.toThrow("denied");
+    expect(notify).not.toHaveBeenCalledWith("refresh");
+    expect(await p4Api.login(connection, "", "fixture")).toBe("ready");
+    expect(notify).toHaveBeenLastCalledWith("refresh");
+  } finally {
+    stop();
+  }
+});
+
+it("reuses the selected revision while the linked issue provider is still unavailable", async () => {
+  command.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(diff);
+  const jobs = p4Api.submittedJobs(connection, "42");
+  const read = () => p4Api.revisionDiff(connection, path, "2");
+  expect(await read()).toEqual(diff);
+  expect(p4Api.submittedJobs(connection, "42")).toBe(jobs);
+  expect(await read()).toEqual(diff);
   expect(command).toHaveBeenCalledTimes(2);
 });
